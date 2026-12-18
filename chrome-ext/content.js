@@ -1,6 +1,14 @@
 // Finds <img> elements showing .sqi files and swaps in the decoded image (decoding runs in background.js).
 // If the page's Content-Security-Policy refuses data: images, the <img> is replaced by a <canvas>.
 (() => {
+  // After the extension is reloaded or updated, this old copy keeps running in open tabs but cannot reach it
+  // (chrome.runtime.id is gone): never answer, so it stops quietly until the tab is reloaded.
+  const send = async (msg) => {
+    try { return await chrome.runtime.sendMessage(msg) } catch (e) {
+      return chrome.runtime?.id ? { error: String(e.message || e) } : new Promise(() => {})
+    }
+  }
+
   const isSqi = (url) => {
     try { return /\.sqi$/i.test(new URL(url, location.href).pathname) } catch { return false }
   }
@@ -32,7 +40,7 @@
     const url = sqiSrc(img)
     if (!url || img.dataset.sqiSrc === url) return
     img.dataset.sqiSrc = url
-    const res = await chrome.runtime.sendMessage({ type: 'sqi-decode', url })
+    const res = await send({ type: 'sqi-decode', url })
     if (!res || res.error) {
       console.warn('[Squish] could not decode', url, res?.error)
       return
@@ -53,7 +61,7 @@
 
   const decode = (url) => {
     if (!decoded.has(url)) {
-      decoded.set(url, chrome.runtime.sendMessage({ type: 'sqi-decode', url }).then((res) => {
+      decoded.set(url, send({ type: 'sqi-decode', url }).then((res) => {
         if (res && !res.error) return res.dataUrl
         console.warn('[Squish] could not decode', url, res?.error)
         return null
@@ -97,7 +105,7 @@
     }
     // Cross-origin: read the text through background.js, then copy only the rules that use .sqi.
     // ponytail: copies win over same-specificity page rules that come later; @import inside such sheets is skipped.
-    const res = sheet.href && await chrome.runtime.sendMessage({ type: 'sqi-fetch-text', url: sheet.href })
+    const res = sheet.href && await send({ type: 'sqi-fetch-text', url: sheet.href })
     if (!res || res.error || !mentionsSqi(res.text)) return
     const parsed = new CSSStyleSheet()
     parsed.replaceSync(res.text)
