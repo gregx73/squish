@@ -115,7 +115,7 @@ For a short overview of SQI next to PNG, JPEG, WebP, HEIC, JPEG XL and AVIF (fea
 ## How it works
 
 **Lossless**
-1. A reversible YCoCg-R color transform. The encoder tests it on a crop and keeps plain RGB when the transform doesn't help.
+1. A reversible YCoCg-R color transform (explained [below](#the-ycocg-r-color-transform)). The encoder tests it on a crop and keeps plain RGB when the transform doesn't help.
 2. Each pixel is predicted by blending four predictors (MED, average, diagonal, gradient). Each predictor is weighted by 1/error² over the neighboring pixels.
 3. The prediction gets a bias correction for each context, in the style of JPEG-LS.
 4. An exact-match model hashes the neighboring pixels and remembers the whole pixel that last followed that pattern. When it matches, one flag replaces all the residuals. This is how Squish beats PNG on graphics and text.
@@ -132,6 +132,40 @@ For a short overview of SQI next to PNG, JPEG, WebP, HEIC, JPEG XL and AVIF (fea
 5. Alpha always uses the lossless coder.
 
 **Arithmetic coder**: a binary range coder in the LZMA style. It uses 16-bit probabilities that combine a fast and a slow adaptation rate.
+
+### The YCoCg-R color transform
+
+YCoCg-R rewrites each pixel's color so it compresses better, without losing anything. A normal pixel stores red, green and blue. In photos those three rise and fall together with light and shadow, so RGB stores much the same information three times. YCoCg-R stores one brightness number and two color differences instead:
+
+- **Y**: brightness.
+- **Co**: orange versus blue (red minus blue).
+- **Cg**: green versus purple (green minus the average of red and blue).
+
+Most of the detail ends up in Y, and Co and Cg tend to be small and steady. A gray pixel (100, 100, 100) becomes Y=100, Co=0, Cg=0. The "R" stands for *reversible*: the conversion uses only whole-number adding, subtracting and halving, so it undoes exactly, bit for bit. JPEG's YCbCr rounds, which is fine for lossy mode but not for lossless.
+
+```
+forward:  Co = R - B    t = B + (Co >> 1)    Cg = G - t    Y = t + (Cg >> 1)
+inverse:  t = Y - (Cg >> 1)    G = Cg + t    B = t - (Co >> 1)    R = B + Co
+```
+
+Three neighboring pixels from a photo show the effect. In RGB all three numbers wobble; in YCoCg-R only the small color numbers move:
+
+| RGB (R, G, B) | YCoCg-R (Y, Co, Cg) |
+|---|---|
+| 217, 149, 168 | 170, 49, −43 |
+| 216, 149, 169 | 170, 47, −43 |
+| 216, 148, 170 | 170, 46, −45 |
+
+How much it saves depends on the image. The table shows bits per pixel left after predicting each pixel from its neighbors (lower is smaller), measured on macOS's built-in wallpapers. The last column is what Squish's lossless encoder chose, read from the file header:
+
+| Image | RGB | YCoCg-R | Change | Squish picked |
+|---|---|---|---|---|
+| Big Sur Coastline (photo, 356×356) | 13.35 | 8.88 | −34% | YCoCg-R |
+| Catalina Rock (photo, 354×354) | 17.96 | 11.14 | −38% | YCoCg-R |
+| Big Sur Night Succulents (photo, 356×356) | 13.26 | 12.59 | −5% | YCoCg-R |
+| Sonoma (smooth rendering, 1600×1600) | 5.11 | 5.60 | +10% | RGB |
+
+On smooth, noise-free images like Sonoma, RGB is already easy to predict, and the color differences need about one extra bit of range, so the transform loses. That is why the encoder tries it on a crop first and keeps RGB when it doesn't help. These figures are entropy estimates, not exact file sizes.
 
 ### File layout
 
