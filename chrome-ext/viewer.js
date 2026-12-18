@@ -28,6 +28,7 @@ async function show(bytes, name) {
     $('info').textContent = [
       `${img.width} × ${img.height}`,
       img.lossless ? 'lossless' : `lossy q${img.quality}`,
+      `format v${img.version}`,
       kb(bytes.length),
       `${((bytes.length * 8) / (img.width * img.height)).toFixed(2)} bpp`,
       `decoded in ${ms.toFixed(0)} ms`,

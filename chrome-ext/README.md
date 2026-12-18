@@ -6,7 +6,7 @@ Shows `.sqi` images in Chrome, Brave, Edge and other Chromium browsers. The deco
 - **Images in CSS**: any `url(photo.sqi)` in stylesheets or `style=""` attributes works: `background-image`, `background`, `content` (also on `::before`/`::after`), `list-style-image`, `mask`, `image-set(url(…) 1x)` and so on (inside `image-set()` the URL must be written as `url(…)`, not as a bare string), including rules inside `@media`. This covers `<style>` elements, linked stylesheets from any origin, and styles added later by scripts.
 - **Opening a `.sqi` link** or typing its URL opens it in the viewer instead of downloading it.
 - **Local files**: click the toolbar button, then drop a file or use **Open…**. Opening `file://…/photo.sqi` in a tab also works if you allow file access (below).
-- The viewer shows size, mode (lossless or lossy quality), bits per pixel and decode time, zooms between fit and actual size, and saves as PNG.
+- The viewer shows size, mode (lossless or lossy quality), format version, bits per pixel and decode time, zooms between fit and actual size, and saves as PNG.
 - The viewer's background menu sets what shows through transparent pixels: checkerboard (default), white, black or a custom color. The choice is remembered, and it doesn't change the saved PNG.
 
 ## Install (unpacked)

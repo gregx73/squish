@@ -70,6 +70,7 @@ function Compare({ item, full }) {
 function Stats({ it }) {
   const r = it.res
   const rows = [
+    ['Format', `v${r.format_version} (SQI${r.format_version})`],
     ['Dimensions', `${r.width} × ${r.height}`],
     ['Channels', r.channels],
     it.file && !isSqi(it.file) && ['Original file', fmt(it.file.size)],

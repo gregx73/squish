@@ -20,7 +20,7 @@ async function load() {
 
 const ERRORS = { [-1]: 'not a valid .sqi file, or it is damaged', [-2]: 'out of memory', [-3]: 'invalid argument' }
 
-/** bytes (Uint8Array) -> { width, height, channels, lossless, quality, rgba: Uint8ClampedArray } */
+/** bytes (Uint8Array) -> { version, width, height, channels, lossless, quality, rgba: Uint8ClampedArray } */
 export async function decodeSqi(bytes) {
   mod ??= await load()
   const { memory, malloc, free, sqi_info, sqi_decode } = mod
@@ -44,7 +44,7 @@ export async function decodeSqi(bytes) {
       else rgba[o] = rgba[o + 1] = rgba[o + 2] = px[j]
       rgba[o + 3] = channels === 2 || channels === 4 ? px[j + channels - 1] : 255
     }
-    return { width, height, channels, lossless: !!lossless, quality, rgba }
+    return { version: bytes[3] - 48, width, height, channels, lossless: !!lossless, quality, rgba }   // version: digit in the magic, 2 = "SQI2"
   } finally {
     free(src); free(info); if (out) free(out)
   }

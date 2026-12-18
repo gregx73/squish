@@ -122,7 +122,7 @@ final class ImageWindowController: NSWindowController, NSWindowDelegate {
         let dims = "\(source.width)×\(source.height)"
         if let i = sqiInfo {
             let bpp = Double(sqiBytes * 8) / Double(i.width * i.height)
-            window?.title = "\(url.lastPathComponent) — \(dims) · \(i.summary) · \(formatBytes(sqiBytes)) · \(String(format: "%.2f", bpp)) bpp"
+            window?.title = "\(url.lastPathComponent) — \(dims) · \(i.summary) · \(i.format) · \(formatBytes(sqiBytes)) · \(String(format: "%.2f", bpp)) bpp"
         } else {
             window?.title = "\(url.lastPathComponent) — \(dims)"
         }
@@ -159,7 +159,7 @@ final class ImageWindowController: NSWindowController, NSWindowDelegate {
                     let info = try? Squish.info(data)
                     let bpp = Double(data.count * 8) / Double(img.width * img.height)
                     let note = (!ll && info?.lossless == true) ? " (lossless was smaller)" : ""
-                    self.status.stringValue = "→ \(formatBytes(data.count)) · \(info?.summary ?? "")\(note) · \(String(format: "%.2f", bpp)) bpp · \(ms) ms"
+                    self.status.stringValue = "→ \(formatBytes(data.count)) · \(info?.summary ?? "")\(note) · \(info?.format ?? "") · \(String(format: "%.2f", bpp)) bpp · \(ms) ms"
                     if self.showResultBox.state == .on { self.show(preview) }
                 case .failure(let e):
                     self.status.stringValue = "error: \(e.localizedDescription)"

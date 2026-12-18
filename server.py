@@ -49,7 +49,7 @@ def _load(raw):
 
 def _info(data, a, ms):
     mode, w, h, ch, q = squish.read_header(data)
-    return {"width": w, "height": h, "channels": ch,
+    return {"format_version": squish.format_version(data), "width": w, "height": h, "channels": ch,
             "mode": "lossless" if mode == squish.LOSSLESS else "lossy",
             "quality": None if mode == squish.LOSSLESS else q,
             "sqi_bytes": len(data), "bpp": len(data) * 8 / (w * h), "decode_ms": ms,

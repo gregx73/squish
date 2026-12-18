@@ -58,6 +58,11 @@ def read_header(data):
     return (LOSSLESS if ll else LOSSY), w, h, ch, q
 
 
+def format_version(data):
+    """Format version, the digit in the magic (2 for \"SQI2\"). Valid once read_header accepted the file."""
+    return data[3] - ord("0")
+
+
 def encode(pixels, quality=85, lossless=False):
     """pixels: uint8 array HxW, HxWx2, HxWx3 or HxWx4 (L, LA, RGB, RGBA). Returns .sqi bytes.
     Lossy mode falls back to lossless when that is smaller (typical for graphics/screenshots)."""
@@ -127,7 +132,7 @@ def view(path):
     if scale < 1:
         im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
     kind = "lossless" if mode == LOSSLESS else f"lossy q{q}"
-    root.title(f"{os.path.basename(path)} — {w}x{h} {MODES[ch]} {kind} — "
+    root.title(f"{os.path.basename(path)} — {w}x{h} {MODES[ch]} {kind} — format v{format_version(data)} — "
                f"{len(data):,} B ({len(data) * 8 / (w * h):.2f} bpp){'' if scale == 1 else f' — {scale:.0%}'}")
     photo = ImageTk.PhotoImage(im)
     tk.Label(root, image=photo, bg="gray20").pack()
@@ -181,15 +186,22 @@ def main(argv=None):
     d.add_argument("input")
     d.add_argument("output")
     sub.add_parser("view", help="open .sqi in a window").add_argument("input")
+    sub.add_parser("info", help="print a .sqi file's header: format version, size, mode").add_argument("input")
     sub.add_parser("bench", help="compare against PNG/JPEG").add_argument("input")
     args = ap.parse_args(argv)
     if args.cmd == "encode":
         a = load_image(args.input)
         data = encode(a, args.quality, args.lossless)
         open(args.output, "wb").write(data)
-        print(f"{args.output}: {len(data):,} B ({len(data) * 8 / (a.shape[0] * a.shape[1]):.3f} bpp)")
+        print(f"{args.output}: {len(data):,} B ({len(data) * 8 / (a.shape[0] * a.shape[1]):.3f} bpp), format v{format_version(data)}")
     elif args.cmd == "decode":
         to_pil(decode(open(args.input, "rb").read())).save(args.output)
+    elif args.cmd == "info":
+        data = open(args.input, "rb").read()
+        mode, w, h, ch, q = read_header(data)
+        kind = "lossless" if mode == LOSSLESS else f"lossy q{q}"
+        print(f"{args.input}: format v{format_version(data)}, {w}x{h} {MODES[ch]}, {kind}, "
+              f"{len(data):,} B ({len(data) * 8 / (w * h):.3f} bpp)")
     elif args.cmd == "view":
         view(args.input)
     else:

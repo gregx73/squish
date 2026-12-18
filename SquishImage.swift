@@ -5,8 +5,9 @@ import Foundation
 import ImageIO
 
 struct SquishInfo {
-    let width: Int, height: Int, channels: Int, lossless: Bool, quality: Int
+    let version: Int, width: Int, height: Int, channels: Int, lossless: Bool, quality: Int   // version: digit in the magic, 2 = "SQI2"
     var summary: String { lossless ? "lossless" : "lossy q\(quality)" }
+    var format: String { "format v\(version)" }
 }
 
 enum SquishError: LocalizedError {
@@ -26,7 +27,7 @@ enum Squish {
         var w: Int32 = 0, h: Int32 = 0, ch: Int32 = 0, ll: Int32 = 0, q: Int32 = 0
         let r = data.withUnsafeBytes { sqi_info($0.bindMemory(to: UInt8.self).baseAddress, data.count, &w, &h, &ch, &ll, &q) }
         guard r == 0 else { throw SquishError.codec(r) }
-        return SquishInfo(width: Int(w), height: Int(h), channels: Int(ch), lossless: ll != 0, quality: Int(q))
+        return SquishInfo(version: Int(data[data.startIndex + 3]) - 48, width: Int(w), height: Int(h), channels: Int(ch), lossless: ll != 0, quality: Int(q))
     }
 
     /// Decode .sqi bytes to a CGImage (sRGB, or gray for 1-channel files).

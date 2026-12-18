@@ -51,7 +51,7 @@ Notes:
 - Pick or drag in photos (any format Pillow can read) or existing `.sqi` files.
 - Turn **Lossless** on or off and move the **Quality** slider (1–100). The image is re-encoded on the server.
 - Compare the original and Squish versions with the split slider. Switch to **100%** to look at artifacts pixel by pixel.
-- The stats show the PNG size, the SQI size and its percentage of PNG, PSNR (or "bit-exact"), bits per pixel and the encode/decode times.
+- The stats show the format version, the PNG size, the SQI size and its percentage of PNG, PSNR (or "bit-exact"), bits per pixel and the encode/decode times.
 - You can download the `.sqi` file or the decoded PNG.
 
 The log is written to `squish-web.log`. For development, `cd web && npm run dev` runs the same thing in the foreground: Vite starts and stops the Python API itself.
@@ -68,6 +68,7 @@ python3 squish.py encode photo.jpg photo.sqi -q 95      # higher quality
 python3 squish.py encode logo.png logo.sqi --lossless   # bit-exact
 python3 squish.py decode photo.sqi photo.png            # back to PNG (or any extension Pillow writes)
 python3 squish.py view photo.sqi                        # desktop viewer (Esc closes)
+python3 squish.py info photo.sqi                        # format version, size, mode, bits per pixel
 python3 squish.py bench photo.jpg                       # compare against PNG and JPEG
 ```
 
@@ -140,6 +141,8 @@ then streams, each: length u32 | arithmetic-coded bytes
   lossless: 1 stream (all planes; quality byte = 1 if YCoCg was used)
   lossy:    Y, Cb, Cr (or one gray plane) [+ alpha stream in lossless coding]
 ```
+
+The digit in the magic is the **format version** (2 for `SQI2`). `squish.py info` and `encode` print it, and the macOS app's title and status bar, Finder's Get Info (via Spotlight), the web playground and the browser extension's viewer all show it as "format v2". In Python, `squish.format_version(data)` returns it.
 
 All integers are big-endian. Older `SQI1` files still open if they are lossless (that stream has not changed). `SQI1` lossy files used a different quantizer and are refused: re-encode them from the original image. A damaged or truncated file never crashes the decoder: it either raises an error or produces garbage pixels.
 
