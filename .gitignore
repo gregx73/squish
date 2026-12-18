@@ -1,0 +1,6 @@
+build/
+_sqi_coder.dylib
+_sqi_coder.so
+__pycache__/
+squish-web.log
+.squish-web.pid
