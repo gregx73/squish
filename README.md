@@ -121,7 +121,13 @@ Lossy, BD-rate of SQI against other formats: the average file-size difference at
 | AVIF | +33% | +41% | +16% | +12% |
 | AVIF 4:4:4 | +50% | +40% | +17% | +18% |
 
-Run `python3 squish.py bench <file>` for a quick check on your own image, or `bench_codecs.py` for the full comparison.
+Run `python3 squish.py bench <file>` for a quick check on your own image, or `bench_codecs.py` for the full comparison (it also needs `scipy` and the libjxl tools; `--lossless` needs only `cjxl` and `djxl`):
+
+```sh
+python3 bench_codecs.py --tools DIR photos/*.png                          # lossy, DIR holds the libjxl tools
+python3 bench_codecs.py --tools DIR --lossless photos/*.png shots/*.png   # lossless sizes, one average per folder
+python3 bench_codecs.py --tools DIR --lossless --times photos/*.png       # also encode and decode times
+```
 
 For a short overview of SQI next to PNG, JPEG, WebP, HEIC, JPEG XL and AVIF (features, file size and support), see [comparison.md](comparison.md).
 
@@ -155,7 +161,7 @@ Alpha in lossy files, and some very small images, use the older and faster lossl
 4. The decoder runs a deblocking filter on 8×8 block edges. It only smooths small steps between flat areas, so real edges are kept.
 5. Alpha always uses the older lossless coder.
 
-**Arithmetic coder**: a binary range coder in the LZMA style. It uses 16-bit probabilities that combine a fast and a slow adaptation rate.
+**Arithmetic coder**: a binary range coder in the LZMA style. All modes share it. Lossy and the older lossless coder give it 16-bit probabilities that combine a fast and a slow adaptation rate; the `SQI3` coder gives it the mixer's output.
 
 ### The YCoCg-R color transform
 
