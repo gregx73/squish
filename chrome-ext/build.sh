@@ -18,7 +18,7 @@ fi
 
 if [ "$what" != icons ]; then   # the npm package needs its own copies: npm does not pack links
   echo "• npm package files"
-  (cd "$EXT" && cp sqi.js parts.js worker.js sqi.wasm "$ROOT/LICENSE" "$ROOT/npm/")
+  (cd "$EXT" && cp sqi.js parts.js worker.js swap.js sqi.wasm "$ROOT/LICENSE" "$ROOT/npm/")
 fi
 
 if [ "$what" = all ] || [ "$what" = icons ]; then

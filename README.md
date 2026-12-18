@@ -58,15 +58,15 @@ The log is written to `squish-web.log`. For development, `cd web && npm run dev`
 
 ## Browser extension
 
-`chrome-ext/` is an extension for Chrome, Brave, Edge and other Chromium browsers. It shows `.sqi` images inside web pages, both in `<img>` and in CSS (`background-image: url(x.sqi)` and other `url()` uses), and opens `.sqi` links and local files in a viewer. The decoder `chrome-ext/sqi.wasm` is committed prebuilt; `chrome-ext/build.sh` rebuilds it from the C sources. Load the extension unpacked: see [chrome-ext/README.md](chrome-ext/README.md). Safari is not supported.
+`chrome-ext/` is an extension for Chrome, Brave, Edge and other Chromium browsers. It shows `.sqi` images inside web pages, both in `<img>` and in CSS (`background-image: url(x.sqi)` and other `url()` uses), and opens `.sqi` links and local files in a viewer. Right-click an image to save the original `.sqi` file. The decoder `chrome-ext/sqi.wasm` is committed prebuilt; `chrome-ext/build.sh` rebuilds it from the C sources. Load the extension unpacked: see [chrome-ext/README.md](chrome-ext/README.md). Safari is not supported.
 
 ## Use in web apps (npm package)
 
 `npm/` is a package, `squish-image`, that shows `.sqi` images in your own web app, in any modern browser. Visitors don't need the extension. It adds about 35 KB gzipped and has no dependencies. It is not published on npm yet, so install it from this repository:
 
 ```sh
-cd npm && npm pack                              # writes squish-image-0.1.0.tgz
-npm install ./path/to/squish-image-0.1.0.tgz    # in your project
+cd npm && npm pack                              # writes squish-image-0.2.0.tgz
+npm install ./path/to/squish-image-0.2.0.tgz    # in your project
 ```
 
 HTML, with a bundler such as Vite (without one, import the package's `index.js` by its URL):
@@ -84,6 +84,12 @@ import { decode } from 'squish-image'   // also defines <sqi-img>
 <sqi-img src="photo.sqi" alt="A red parrot" onload={() => setReady(true)} />
 
 const { width, height, rgba } = await decode(file)   // URL, File, Blob or bytes
+```
+
+To use ordinary `<img src="photo.sqi">` tags and CSS `url(photo.sqi)` instead, add one import:
+
+```js
+import 'squish-image/img'
 ```
 
 `<sqi-img>` is sized with CSS like an `<img>`. Large lossless photos show their built-in preview first, and decoding runs in the background so the page stays responsive.
@@ -275,7 +281,7 @@ All integers are big-endian. Lossless files are normally `SQI4`; lossy files are
 | `icons/` | `make-icons.swift`: draws the app and document icons, which become `.icns` files at build time |
 | `build-mac.sh` / `uninstall-mac.sh` | build, sign, install and register the macOS app |
 | `chrome-ext/` | Chrome / Brave extension: shows `.sqi` images in web pages (`<img>` and CSS) and opens `.sqi` links in a viewer (decoder compiled to WebAssembly). See its README |
-| `npm/` | npm package `squish-image`: `<sqi-img>` and `decode()` for web apps. See its README |
+| `npm/` | npm package `squish-image`: `<sqi-img>`, `decode()`, and support for ordinary `<img>` and CSS, for web apps. See its README |
 | `npm/demo/` | React app that shows the package in use (port 1675) |
 | `server.py` | local HTTP API for the web app (standard library only, port 1674) |
 | `web/` | React + Vite playground (port 1673) |

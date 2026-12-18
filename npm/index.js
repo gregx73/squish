@@ -1,38 +1,7 @@
 // Show Squish (.sqi) images in web apps: <sqi-img src="photo.sqi" alt="..."> and decode().
-// sqi.js, parts.js, worker.js and sqi.wasm are copies from ../chrome-ext (run ../chrome-ext/build.sh npm).
-import { decodeParts } from './parts.js'
-import { decodeSqi, sqiInfo } from './sqi.js'
-
-// A few bytes can claim a huge image. Lossless SQI4 files decode several times slower: lower limit.
-const defaultLimit = (info) => (info.version >= 4 ? 12_500_000 : 50_000_000)
-
-async function read(source, signal) {
-  if (source instanceof Uint8Array) return source
-  if (source instanceof ArrayBuffer) return new Uint8Array(source)
-  if (source instanceof Blob) return new Uint8Array(await source.arrayBuffer())
-  const res = await fetch(source, { signal })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  return new Uint8Array(await res.arrayBuffer())
-}
-
-async function open(source, maxPixels, signal) {
-  const bytes = await read(source, signal), info = await sqiInfo(bytes), max = maxPixels ?? defaultLimit(info)
-  if (info.width * info.height > max) throw new Error(`${info.width} × ${info.height} is larger than the limit of ${max / 1e6} megapixels (see maxPixels)`)
-  return { bytes, info }
-}
-
-// One large image at a time, since each may use a worker per CPU core. Small ones have their own queue, so they never
-// wait for a large one.
-const last = { large: Promise.resolve(), small: Promise.resolve() }
-function decodeInTurn(bytes, info, signal, onPart) {
-  const queue = info.parts > 1 ? 'large' : 'small'
-  const r = last[queue].then(() => {
-    signal?.throwIfAborted()
-    return decodeParts(bytes, info, onPart, { always: true, signal })
-  })
-  last[queue] = r.catch(() => {})
-  return r
-}
+// sqi.js, parts.js, worker.js, swap.js and sqi.wasm are copies from ../chrome-ext (run ../chrome-ext/build.sh npm).
+import { decodeInTurn, open } from './core.js'
+import { decodeSqi } from './sqi.js'
 
 /** URL, ArrayBuffer, Uint8Array, Blob or File -> { width, height, rgba, lossless, quality, channels, version } */
 export async function decode(source, { maxPixels, signal } = {}) {

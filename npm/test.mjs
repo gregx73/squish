@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 
 const here = (f) => new URL(f, import.meta.url)
-for (const f of ['sqi.js', 'parts.js', 'worker.js', 'sqi.wasm']) {
+for (const f of ['sqi.js', 'parts.js', 'worker.js', 'swap.js', 'sqi.wasm']) {
   assert.ok(fs.readFileSync(here(f)).equals(fs.readFileSync(here(`../chrome-ext/${f}`))), `${f} differs from ../chrome-ext: run ../chrome-ext/build.sh npm`)
 }
 
@@ -12,6 +12,7 @@ for (const f of ['sqi.js', 'parts.js', 'worker.js', 'sqi.wasm']) {
 const real = globalThis.fetch
 globalThis.fetch = async (u) => (String(u).startsWith('file:') ? new Response(fs.readFileSync(new URL(u)), { headers: { 'content-type': 'text/plain' } }) : real(u))
 const { decode } = await import('./index.js')   // no HTMLElement here: must not throw
+await import('./img.js')
 
 const py = `import sys, numpy as np, squish
 r = np.random.default_rng(1)

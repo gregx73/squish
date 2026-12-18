@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { decode } from 'squish-image'   // also defines <sqi-img>
+import 'squish-image/img'               // ordinary <img> and CSS images
 
 const SAMPLES = [
   { src: 'photo.sqi', alt: 'Two parrots, one red and one blue and yellow', title: 'Lossy photo' },
@@ -9,20 +10,52 @@ const SAMPLES = [
   { src: 'missing.sqi', alt: 'This text is the alt text', title: 'Missing file' },
 ]
 
+// Ordinary <img> and CSS, made to work by 'squish-image/img'
+function ImgSample() {
+  const [status, setStatus] = useState('loading…')
+  return (
+    <figure>
+      <pre><code>{`<img src="photo.sqi"\n  alt="Two parrots">`}</code></pre>
+      {/* no onError here: the browser first fails to read the .sqi itself, before the decoded image replaces it */}
+      <img src="photo.sqi" alt="Two parrots" onLoad={(e) => setStatus(`${e.target.naturalWidth} × ${e.target.naturalHeight}`)} />
+      <figcaption><strong>Ordinary &lt;img&gt;</strong> <span role="status">{status}</span></figcaption>
+    </figure>
+  )
+}
+
+function CssSample() {
+  return (
+    <figure>
+      <pre><code>{`.css-image {\n  background-image: url(/icon.sqi) }`}</code></pre>
+      <div className="css-image" role="img" aria-label="Squish app icon, repeated" />
+      <figcaption><strong>CSS background</strong></figcaption>
+    </figure>
+  )
+}
+
 function Sample({ src, alt, title, note, checker }) {
   const [status, setStatus] = useState('loading…')
+  const [loaded, setLoaded] = useState(false)
   const [start] = useState(() => performance.now())
   return (
     <figure>
+      <pre><code>{`<sqi-img src="${src}"\n  alt="${alt}"></sqi-img>`}</code></pre>
       {/* React 19 listens to a custom element's events through lowercase props: onload, not onLoad */}
       <sqi-img
         src={src}
         alt={alt}
         class={checker ? 'checker' : undefined}
-        onload={(e) => setStatus(`${e.target.naturalWidth} × ${e.target.naturalHeight}, shown after ${Math.round(performance.now() - start)} ms`)}
+        onload={(e) => {
+          setLoaded(true)
+          setStatus(`${e.target.naturalWidth} × ${e.target.naturalHeight}, shown after ${Math.round(performance.now() - start)} ms`)
+        }}
         onerror={(e) => setStatus(`could not load: ${e.message}`)}
       />
-      <figcaption><strong>{title}</strong> {note} <span role="status">{status}</span></figcaption>
+      <figcaption>
+        <strong>{title}</strong> {note} <span role="status">{status}</span>
+        {/* the browser's "Save image as…" would save the decoded pixels as PNG */}
+        {loaded && <a href={src} download aria-label={`Download ${src}`}>Download .sqi</a>}
+      </figcaption>
     </figure>
   )
 }
@@ -64,7 +97,7 @@ export function App() {
     <main>
       <h1>squish-image demo</h1>
       <p><code>.sqi</code> images decoded in the browser, with no extension.</p>
-      <div className="grid">{SAMPLES.map((s) => <Sample key={s.src} {...s} />)}</div>
+      <div className="grid"><ImgSample /><CssSample />{SAMPLES.map((s) => <Sample key={s.src} {...s} />)}</div>
       <OpenFile />
     </main>
   )

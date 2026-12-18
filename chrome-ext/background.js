@@ -64,7 +64,32 @@ async function fetchText(url, sender) {
   return { text: await (await fetchFor(url, sender)).text() }
 }
 
+// Browsers save decoded images as PNG. This menu item saves the original file. It exists only while the pointer is over
+// a .sqi image (content.js reports that); its id is the image's URL, so nothing is lost when this worker is restarted.
+// The URL comes from the page: only http(s) URLs of .sqi files, saved under a name ending in .sqi.
+function sqiName(url) {
+  try {
+    const { protocol, pathname } = new URL(url)
+    if (!/^https?:$/.test(protocol) || !/\.sqi$/i.test(pathname)) return null
+    let name = pathname.split('/').pop()
+    try { name = decodeURIComponent(name) } catch {}
+    return name.replace(/[\x00-\x1f\x7f"*/:<>?\\|~]/g, '_').replace(/^\.+/, 'image.')
+  } catch { return null }
+}
+let menu = Promise.resolve()   // one change at a time, in order
+function showMenu(url) {
+  menu = menu.then(async () => {
+    await chrome.contextMenus.removeAll()
+    if (url && sqiName(url)) chrome.contextMenus.create({ id: url, title: 'Save original .sqi…', contexts: ['image', 'page', 'link'] })
+  }).catch(() => {})
+}
+chrome.contextMenus.onClicked.addListener(({ menuItemId: url }) => {
+  const filename = sqiName(url)
+  if (filename) chrome.downloads.download({ url, filename, saveAs: true }).catch(() => {})   // also rejects when canceled
+})
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type === 'sqi-hover') return showMenu(msg.url)
   const job = msg?.type === 'sqi-decode' ? toPngDataUrl : msg?.type === 'sqi-fetch-text' ? fetchText : null
   if (!job) return
   job(msg.url, sender).then(reply, (e) => reply({ error: String(e.message || e) }))
