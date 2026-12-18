@@ -132,6 +132,8 @@ static void preds(int W, int N, int NW, int NE, int *pk) {
 typedef struct { int16_t v[4]; uint8_t cnt, valid; } HE;
 
 static int lossless(RC *c, int16_t *pl, int w, int h, int np, int ycc) {
+    /* largest row buffer below is perr: np * NPRED * 2 * w int16. Refuse sizes that wrap size_t (32-bit/wasm). */
+    if ((uint64_t)np * NPRED * 2 * (uint64_t)w * sizeof(int16_t) > SIZE_MAX) return -1;
     size_t n = (size_t)w * h;
     int nctx = NACT * NLUM;
     IM *ms = malloc(sizeof(IM) * nctx * np);

@@ -8,7 +8,7 @@ final class ThumbnailProvider: QLThumbnailProvider {
     override func provideThumbnail(for request: QLFileThumbnailRequest, _ handler: @escaping (QLThumbnailReply?, Error?) -> Void) {
         do {
             // ponytail: full decode even for small thumbnails; a DC-only low-res decode is the upgrade if slow
-            let (image, _) = try Squish.decode(try Data(contentsOf: request.fileURL))
+            let (image, _) = try Squish.decode(try Data(contentsOf: request.fileURL), maxPixels: Squish.quickLookMaxPixels)
             let max = request.maximumSize
             let s = min(max.width / CGFloat(image.width), max.height / CGFloat(image.height), 1)
             let size = CGSize(width: Swift.max(1, (CGFloat(image.width) * s).rounded()),

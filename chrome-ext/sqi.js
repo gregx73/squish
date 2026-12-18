@@ -20,8 +20,9 @@ async function load() {
 
 const ERRORS = { [-1]: 'not a valid .sqi file, or it is damaged', [-2]: 'out of memory', [-3]: 'invalid argument' }
 
-/** bytes (Uint8Array) -> { version, width, height, channels, lossless, quality, rgba: Uint8ClampedArray } */
-export async function decodeSqi(bytes) {
+/** bytes (Uint8Array) -> { version, width, height, channels, lossless, quality, rgba: Uint8ClampedArray }
+ *  maxPixels: refuse headers claiming more (a few bytes can claim a huge image: decompression bomb). */
+export async function decodeSqi(bytes, maxPixels = Infinity) {
   mod ??= await load()
   const { memory, malloc, free, sqi_info, sqi_decode } = mod
   const src = malloc(bytes.length), info = malloc(20)
@@ -32,6 +33,7 @@ export async function decodeSqi(bytes) {
     if (r) throw new Error(ERRORS[r] ?? `error ${r}`)
     const [width, height, channels, lossless, quality] = new Int32Array(memory.buffer, info, 5)
     const n = width * height
+    if (n > maxPixels) throw new Error(`${width} × ${height} is larger than the ${maxPixels / 1e6} MP limit for images in pages`)
     out = malloc(n * channels)
     if (!out) throw new Error(ERRORS[-2])
     r = sqi_decode(src, bytes.length, out)

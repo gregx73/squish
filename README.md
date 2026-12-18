@@ -31,7 +31,7 @@ The whole codec is written in C (`sqi.h`). The Python CLI, the web app, the macO
   - The bar at the bottom has a quality slider, a lossless checkbox, and a live readout of size and bits per pixel.
   - Tick **Show Squish result** to see the compressed version.
   - **Save as .sqi…** (⌘S) saves the file.
-- **Spacebar Quick Look** previews `.sqi` files in Finder, and Finder icons show **thumbnails**. Both are app extensions built from `quicklook/` and embedded in the app.
+- **Spacebar Quick Look** previews `.sqi` files in Finder, and Finder icons show **thumbnails**. Both are app extensions built from `quicklook/` and embedded in the app. They skip images over 50 megapixels, because Finder decodes files without a click and a tiny file can claim a huge image; open those in Squish Viewer.
 - **Dimensions in Finder:** a Spotlight importer (`spotlight/`) reads the `.sqi` header and reports the width × height, alpha and mode. Finder then shows "6000 × 4000" under the file name, as it does for other images (turn on *View › Show View Options › Show item info*), and Get Info shows the same details. The build re-indexes existing `.sqi` files.
 
 Notes:
@@ -206,7 +206,8 @@ All integers are big-endian. Older `SQI1` files still open if they are lossless 
 - 16-bit images are reduced to 8-bit. EXIF and ICC metadata are not kept.
 - Only 8×8 blocks and no intra prediction, so at low bitrates WebP, HEIC, JPEG XL and AVIF still give better quality for the same size (see `bench_codecs.py`).
 - Speed on a 24 MP photo: lossy decoding takes about 0.5 s and lossless decoding about 3 s. Lossy encoding takes about 3 s, because it also tries lossless.
-- The web API listens only on localhost and is meant for local experiments.
+- The web API listens only on localhost and is meant for local experiments. It only answers the playground (it checks the `Host` and `Origin` headers) and refuses images over Pillow's default limit of about 89 megapixels.
+- The decoder accepts any size up to 268 megapixels, as the header says. A few bytes can claim a huge image, which then takes gigabytes of memory and seconds to minutes of CPU, like a "decompression bomb" in other formats. Programs that decode files without a click should set their own lower limit, as Quick Look and the browser extension do.
 
 ## Contributing
 

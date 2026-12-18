@@ -19,7 +19,10 @@ import squish
 
 PORT = 1674
 MAX_BODY = 200 * 1024 * 1024
-Image.MAX_IMAGE_PIXELS = 1 << 28
+# Pillow's default MAX_IMAGE_PIXELS (~89 MP) stays: it refuses decompression bombs. .sqi uploads get the same cap.
+# Only the playground may call this API: Host stops DNS rebinding, Origin stops other websites' requests.
+ALLOWED_HOSTS = {f"{h}:{p}" for h in ("localhost", "127.0.0.1") for p in (1673, PORT)}   # 1673: Vite's proxy
+ALLOWED_ORIGINS = {"http://localhost:1673", "http://127.0.0.1:1673"}
 
 
 def _png(a, level=1):
@@ -72,6 +75,9 @@ def _encode(raw, quality, lossless):
 
 
 def _decode(raw):
+    _, w, h, _, _ = squish.read_header(raw)
+    if w * h > Image.MAX_IMAGE_PIXELS:
+        raise ValueError(f"{w} x {h} is larger than the {Image.MAX_IMAGE_PIXELS:,} pixel limit")
     t0 = time.perf_counter()
     b = squish.decode(raw)
     return _info(raw, b, round((time.perf_counter() - t0) * 1000))
@@ -87,6 +93,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        origin = self.headers.get("Origin")
+        if self.headers.get("Host") not in ALLOWED_HOSTS or (origin is not None and origin not in ALLOWED_ORIGINS):
+            return self._json(403, {"error": "forbidden"})
         url = urlparse(self.path)
         n = int(self.headers.get("Content-Length") or 0)
         if n <= 0 or n > MAX_BODY:

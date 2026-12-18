@@ -33,6 +33,8 @@ Then open `http://localhost:8000/test.sqi` (viewer), or a page containing `<img 
 - Pages whose Content-Security-Policy blocks `data:` images get a `<canvas>` in place of the `<img>`. CSS images have no such fallback and stay blank on those pages.
 - CSS is rewritten once, when a stylesheet or `style` attribute appears or changes. Rules a script adds with `insertRule()` to a sheet that was already checked are not seen.
 - Stylesheets inside shadow DOM are not handled.
+- Images in pages are limited to 50 megapixels, and at most 2 decode at once, because pages decode without a click and a few bytes can claim a huge image. Larger images stay blank; open them in the viewer, which has no limit.
+- Cookies are sent only when an image or stylesheet comes from the page's own origin. A page can read what the extension hands back, so another site's private `.sqi` images or styles are fetched without cookies (like a public request).
 - Rules from cross-origin stylesheets can't be edited in place. The rules that use `.sqi` are copied, with the decoded image, into a stylesheet added after the page's own, so they can win over a later page rule of equal specificity. `@import` inside a cross-origin stylesheet is not followed.
 - The extension asks for access to all sites, because `.sqi` images can be on any site. You can restrict it in the extension's **Details** under **Site access**.
 - Safari is not supported.

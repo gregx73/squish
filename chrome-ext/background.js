@@ -26,12 +26,31 @@ chrome.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, url, docume
 
 chrome.action.onClicked.addListener(() => chrome.tabs.create({ url: VIEWER }))
 
-// content.js asks for an <img>'s .sqi URL; reply with a PNG data URL. Fetching here uses the extension's
-// host permission, so cross-origin images work without CORS headers.
-async function toPngDataUrl(url) {
-  const res = await fetch(url, { credentials: 'include' })
+// Any page can make content.js ask for any URL, and the reply (a data: URL, CSS text) is readable by the page.
+// So cookies go only to the page's own origin: another site's private images and styles stay private.
+// Fetching here uses the extension's host permission, so public cross-origin images work without CORS headers.
+async function fetchFor(url, sender) {
+  const sameOrigin = new URL(url).origin === sender.origin
+  const res = await fetch(url, { credentials: sameOrigin ? 'include' : 'omit' })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  const img = await decodeSqi(new Uint8Array(await res.arrayBuffer()))
+  return res
+}
+
+// Pages decode without a click: cap the size and the number of decodes at once, so a page full of tiny files
+// claiming huge images cannot eat the browser's memory and CPU. The viewer (opened on purpose) has no cap.
+const PAGE_MAX_PIXELS = 50_000_000, MAX_PARALLEL = 2
+let running = 0
+const waiting = []
+async function limited(job) {
+  if (running >= MAX_PARALLEL) await new Promise((r) => waiting.push(r))
+  running++
+  try { return await job() } finally { running--; waiting.shift()?.() }
+}
+
+// content.js asks for an <img>'s .sqi URL; reply with a PNG data URL.
+async function toPngDataUrl(url, sender) {
+  const res = await fetchFor(url, sender)
+  const img = await limited(async () => decodeSqi(new Uint8Array(await res.arrayBuffer()), PAGE_MAX_PIXELS))
   const canvas = new OffscreenCanvas(img.width, img.height)
   canvas.getContext('2d').putImageData(new ImageData(img.rgba, img.width, img.height), 0, 0)
   const png = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer())
@@ -41,15 +60,13 @@ async function toPngDataUrl(url) {
 }
 
 // content.js cannot read the rules of cross-origin stylesheets: it asks for their text to find .sqi URLs.
-async function fetchText(url) {
-  const res = await fetch(url, { credentials: 'include' })
-  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  return { text: await res.text() }
+async function fetchText(url, sender) {
+  return { text: await (await fetchFor(url, sender)).text() }
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const job = msg?.type === 'sqi-decode' ? toPngDataUrl : msg?.type === 'sqi-fetch-text' ? fetchText : null
   if (!job) return
-  job(msg.url).then(reply, (e) => reply({ error: String(e.message || e) }))
+  job(msg.url, sender).then(reply, (e) => reply({ error: String(e.message || e) }))
   return true   // reply asynchronously
 })

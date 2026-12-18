@@ -11,13 +11,14 @@ struct SquishInfo {
 }
 
 enum SquishError: LocalizedError {
-    case codec(Int32), unreadable
+    case codec(Int32), unreadable, tooLarge(Int, Int)
     var errorDescription: String? {
         switch self {
         case .codec(-1): return "Not a valid Squish (.sqi) file, or it is damaged."
         case .codec(-2): return "Out of memory."
         case .codec(let c): return "Squish codec error \(c)."
         case .unreadable: return "The image could not be read."
+        case .tooLarge(let w, let h): return "\(w) × \(h) is too large to preview. Open it in Squish Viewer."
         }
     }
 }
@@ -31,8 +32,13 @@ enum Squish {
     }
 
     /// Decode .sqi bytes to a CGImage (sRGB, or gray for 1-channel files).
-    static func decode(_ data: Data) throws -> (CGImage, SquishInfo) {
+    /// Quick Look decodes files without a click (Finder thumbnails), so it refuses headers claiming more pixels than this:
+    /// a few bytes can claim a huge image (decompression bomb). Opening a file in the app has no extra limit.
+    static let quickLookMaxPixels = 50_000_000
+
+    static func decode(_ data: Data, maxPixels: Int = .max) throws -> (CGImage, SquishInfo) {
         let info = try info(data)
+        guard info.width * info.height <= maxPixels else { throw SquishError.tooLarge(info.width, info.height) }
         var px = [UInt8](repeating: 0, count: info.width * info.height * info.channels)
         let r = data.withUnsafeBytes { src in
             px.withUnsafeMutableBufferPointer { sqi_decode(src.bindMemory(to: UInt8.self).baseAddress, data.count, $0.baseAddress) }
