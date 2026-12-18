@@ -1,4 +1,4 @@
-// Decodes parts of one .sqi file for decodeParts() in sqi.js: first message { bytes }, then one { part } at a time.
+// Decodes parts of one .sqi file for decodeParts() in parts.js: first message { bytes }, then one { part } at a time.
 import { decodeSqi } from './sqi.js'
 
 let bytes

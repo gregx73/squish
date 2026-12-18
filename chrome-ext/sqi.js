@@ -1,10 +1,12 @@
 // Loads sqi.wasm (the C decoder from sqi_codec.c, built by build.sh) and decodes .sqi bytes to RGBA.
-// Works in the service worker and in extension pages.
+// Works in the extension's service worker and pages, and in the npm package (copied there by build.sh).
 
 let mod
 
 async function load() {
-  const module = await WebAssembly.compileStreaming(fetch(new URL('sqi.wasm', import.meta.url)))
+  const get = () => fetch(new URL('sqi.wasm', import.meta.url))
+  // streaming needs the server to send application/wasm; not every web server does
+  const module = await WebAssembly.compileStreaming(get()).catch(async () => WebAssembly.compile(await (await get()).arrayBuffer()))
   // Standalone wasm asks for a few WASI/env functions (exit, memory-growth notice, ...): none matter for
   // decoding, so stub every import it declares instead of hard-coding a list that changes between compilers.
   const imports = {}
@@ -85,24 +87,4 @@ export async function decodeSqi(bytes, maxPixels = Infinity, part = -1) {
       return { ...info, y, rows, rgba }
     } finally { if (out) free(out) }
   })
-}
-
-/** Decode every part and call onPart({ y, rows, rgba }) as each is ready. Several parts: one Web Worker per CPU core.
- *  For extension pages only (a service worker cannot start workers). */
-export async function decodeParts(bytes, info, onPart) {
-  if (info.parts === 1) return onPart(await decodeSqi(bytes))
-  const workers = []
-  let next = 0
-  const run = () => new Promise((resolve, reject) => {
-    const w = new Worker(new URL('worker.js', import.meta.url), { type: 'module' })
-    workers.push(w)
-    const ask = () => (next < info.parts ? w.postMessage({ part: next++ }) : resolve())
-    w.onerror = (e) => reject(new Error(e.message || 'decoder worker failed'))
-    w.onmessage = ({ data }) => { if (data.error) reject(new Error(data.error)); else { onPart(data); ask() } }
-    w.postMessage({ bytes })
-    ask()
-  })
-  try {
-    await Promise.all(Array.from({ length: Math.min(info.parts, navigator.hardwareConcurrency || 4, 8) }, run))
-  } finally { workers.forEach((w) => w.terminate()) }
 }

@@ -1,4 +1,5 @@
-import { decodeParts, decodeSqi, sqiInfo } from './sqi.js'
+import { decodeParts } from './parts.js'
+import { decodeSqi, sqiInfo } from './sqi.js'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('canvas')

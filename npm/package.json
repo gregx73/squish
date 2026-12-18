@@ -1,0 +1,16 @@
+{
+  "name": "squish-image",
+  "version": "0.1.0",
+  "description": "Show Squish (.sqi) images in any modern browser: a <sqi-img> element and a decode() function.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.js" },
+    "./react": { "types": "./react.d.ts" },
+    "./package.json": "./package.json"
+  },
+  "types": "./index.d.ts",
+  "files": ["index.js", "index.d.ts", "react.d.ts", "sqi.js", "parts.js", "worker.js", "sqi.wasm"],
+  "scripts": { "test": "node test.mjs" },
+  "keywords": ["sqi", "squish", "image", "decoder", "wasm", "web-component", "lossless"]
+}

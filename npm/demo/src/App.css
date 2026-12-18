@@ -1,0 +1,14 @@
+* { box-sizing: border-box }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #17181b; color: #e4e4e7 }
+input { font: inherit }
+:focus-visible { outline: 2px solid #7aa2ff; outline-offset: 2px }
+main { max-width: 1100px; margin: 0 auto; padding: 24px }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 24px }
+figure { margin: 0 }
+figcaption { color: #a9abb4; font-size: 14px }
+figcaption strong { color: #e4e4e7 }
+figcaption span { display: block }
+/* sized with ordinary CSS, like an <img> */
+sqi-img { width: 100%; height: 220px; object-fit: contain; background: #22242a; border-radius: 8px; overflow: hidden }
+.checker { background: repeating-conic-gradient(#3a3d45 0 25%, #22242a 0 50%) 0 0 / 20px 20px }
+section canvas { max-width: 100% }

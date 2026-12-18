@@ -50,5 +50,5 @@ Then open `http://localhost:8000/test.sqi` (viewer), or a page containing `<img 
 | `background.js` | fetches and decodes images for pages, fetches cross-origin stylesheets as text; sends `.sqi` links and local files to the viewer |
 | `content.js` | finds `.sqi` images in `<img>` elements, stylesheets and `style` attributes and swaps in the decoded image |
 | `viewer.html`, `viewer.js` | full-page viewer |
-| `worker.js` | decodes bands of large photos in parallel for the viewer |
-| `build.sh` | builds `sqi.wasm` and `icons/` |
+| `parts.js`, `worker.js` | decode bands of large photos in parallel for the viewer |
+| `build.sh` | builds `sqi.wasm` and `icons/`, and copies the decoder files to the [npm package](../npm/README.md) |

@@ -1,17 +1,17 @@
 # Squish image format (`.sqi`)
 
-An image format with two modes, plus an encoder, a decoder, a desktop viewer, a web playground and a browser extension.
+An image format with two modes, plus an encoder, a decoder, a desktop viewer, a web playground, a browser extension and an npm package for web apps.
 
 - **Lossless**: every pixel is kept exactly. In testing, files were about 40% smaller than optimized PNG on photos and about 80% smaller on screenshots, and on average smaller than lossless WebP and JPEG XL. The price is speed: decoding is slower than in those formats, about 1.7 s for an 8.6-megapixel photo (see [Benchmarks](#benchmarks)).
 - **Lossy**: an 8×8 DCT like JPEG, but with a tuned quantizer, a deblocking filter and a much stronger compression stage. At equal quality, files are about 30–35% smaller than JPEG and roughly on par with WebP, HEIC and JPEG XL. AVIF is still 12–50% smaller.
 
-The whole codec is written in C (`sqi.h`). The Python CLI, the web app, the macOS app, the Quick Look extensions and the browser extension (compiled to WebAssembly) all use that same code.
+The whole codec is written in C (`sqi.h`). The Python CLI, the web app, the macOS app, the Quick Look extensions, the browser extension and the npm package (both compiled to WebAssembly) all use that same code.
 
 ## Requirements
 
 - macOS or Linux with a C compiler (`cc`, so clang or gcc)
 - Python 3 with `numpy` and `Pillow`
-- Node.js and npm, for the web playground only
+- Node.js and npm, for the web playground, the npm package and its demo only
 - Xcode command-line tools (`swiftc`), for the macOS app only
 - podman (or docker), to build the browser extension's WebAssembly decoder only
 
@@ -59,6 +59,44 @@ The log is written to `squish-web.log`. For development, `cd web && npm run dev`
 ## Browser extension
 
 `chrome-ext/` is an extension for Chrome, Brave, Edge and other Chromium browsers. It shows `.sqi` images inside web pages, both in `<img>` and in CSS (`background-image: url(x.sqi)` and other `url()` uses), and opens `.sqi` links and local files in a viewer. The decoder `chrome-ext/sqi.wasm` is committed prebuilt; `chrome-ext/build.sh` rebuilds it from the C sources. Load the extension unpacked: see [chrome-ext/README.md](chrome-ext/README.md). Safari is not supported.
+
+## Use in web apps (npm package)
+
+`npm/` is a package, `squish-image`, that shows `.sqi` images in your own web app, in any modern browser. Visitors don't need the extension. It adds about 35 KB gzipped and has no dependencies. It is not published on npm yet, so install it from this repository:
+
+```sh
+cd npm && npm pack                              # writes squish-image-0.1.0.tgz
+npm install ./path/to/squish-image-0.1.0.tgz    # in your project
+```
+
+HTML, with a bundler such as Vite (without one, import the package's `index.js` by its URL):
+
+```html
+<script type="module">import 'squish-image'</script>
+<sqi-img src="photo.sqi" alt="A red parrot"></sqi-img>
+```
+
+React 19, or pixels for your own code:
+
+```jsx
+import { decode } from 'squish-image'   // also defines <sqi-img>
+
+<sqi-img src="photo.sqi" alt="A red parrot" onload={() => setReady(true)} />
+
+const { width, height, rgba } = await decode(file)   // URL, File, Blob or bytes
+```
+
+`<sqi-img>` is sized with CSS like an `<img>`. Large lossless photos show their built-in preview first, and decoding runs in the background so the page stays responsive.
+
+Try the demo React app:
+
+```sh
+cd npm/demo
+npm install
+npm run dev        # open http://localhost:1675
+```
+
+It is tested in Chromium, Firefox and WebKit (the engine behind Safari), but not yet in Safari itself or on phones. Images need JavaScript, so they don't appear in emails or link previews. Vite needs one line of configuration: see [npm/README.md](npm/README.md) for that, all options, security policy settings and limits.
 
 ## Command line
 
@@ -237,6 +275,8 @@ All integers are big-endian. Lossless files are normally `SQI4`; lossy files are
 | `icons/` | `make-icons.swift`: draws the app and document icons, which become `.icns` files at build time |
 | `build-mac.sh` / `uninstall-mac.sh` | build, sign, install and register the macOS app |
 | `chrome-ext/` | Chrome / Brave extension: shows `.sqi` images in web pages (`<img>` and CSS) and opens `.sqi` links in a viewer (decoder compiled to WebAssembly). See its README |
+| `npm/` | npm package `squish-image`: `<sqi-img>` and `decode()` for web apps. See its README |
+| `npm/demo/` | React app that shows the package in use (port 1675) |
 | `server.py` | local HTTP API for the web app (standard library only, port 1674) |
 | `web/` | React + Vite playground (port 1673) |
 | `start.sh` / `stop.sh` | start and stop the web playground in the background |
