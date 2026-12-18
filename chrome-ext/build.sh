@@ -12,7 +12,7 @@ if [ "$what" = all ] || [ "$what" = wasm ]; then
   echo "• sqi.wasm"
   "${CONTAINER:-podman}" run --rm -v "$ROOT":/src:Z -w /src docker.io/emscripten/emsdk:latest \
     emcc -O3 -msimd128 sqi_codec.c -o chrome-ext/sqi.wasm --no-entry -sSTANDALONE_WASM -sALLOW_MEMORY_GROWTH \
-    -sEXPORTED_FUNCTIONS=_sqi_info,_sqi_decode,_malloc,_free
+    -sEXPORTED_FUNCTIONS=_sqi_info,_sqi_decode,_sqi_preview,_sqi_part,_sqi_decode_part,_malloc,_free
 fi
 
 if [ "$what" = all ] || [ "$what" = icons ]; then

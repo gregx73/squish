@@ -1,8 +1,8 @@
-import { decodeSqi } from './sqi.js'
+import { decodeParts, decodeSqi, sqiInfo } from './sqi.js'
 
 const $ = (id) => document.getElementById(id)
 const canvas = $('canvas')
-let current = 'image'
+let current = 'image', latest = 0   // latest: newest show() call, older ones stop drawing
 
 const kb = (n) => (n < 1e6 ? `${(n / 1e3).toFixed(1)} KB` : `${(n / 1e6).toFixed(2)} MB`)
 
@@ -16,15 +16,35 @@ async function show(bytes, name) {
   current = name.replace(/\.sqi$/i, '')
   document.title = name
   $('name').textContent = name
+  const id = ++latest
   try {
     const t0 = performance.now()
-    const img = await decodeSqi(bytes)
+    const img = await sqiInfo(bytes)
+    const small = img.preview && await decodeSqi(img.preview)
+    if (id !== latest) return
+    const ctx = canvas.getContext('2d')
+    const start = () => {
+      canvas.width = img.width
+      canvas.height = img.height
+      canvas.className = 'fit'
+      canvas.setAttribute('aria-label', name)
+      $('zoom').textContent = 'Actual size'
+    }
+    if (small) {   // large photo: show the preview, then each part as it is decoded
+      start()
+      const tmp = new OffscreenCanvas(small.width, small.height)
+      tmp.getContext('2d').putImageData(new ImageData(small.rgba, small.width, small.height), 0, 0)
+      ctx.drawImage(tmp, 0, 0, img.width, img.height)
+      $('info').textContent = `${img.width} × ${img.height}  ·  loading full image…`
+      $('error').hidden = $('drop').hidden = $('save').hidden = true
+      canvas.hidden = $('zoom').hidden = $('bgctl').hidden = false
+    } else start()
+    await decodeParts(bytes, img, ({ y, rows, rgba }) => {
+      if (id !== latest) return
+      ctx.putImageData(new ImageData(rgba, img.width, rows), 0, y)
+    })
+    if (id !== latest) return
     const ms = performance.now() - t0
-    canvas.width = img.width
-    canvas.height = img.height
-    canvas.getContext('2d').putImageData(new ImageData(img.rgba, img.width, img.height), 0, 0)
-    canvas.className = 'fit'
-    canvas.setAttribute('aria-label', name)
     $('info').textContent = [
       `${img.width} × ${img.height}`,
       img.lossless ? 'lossless' : `lossy q${img.quality}`,
@@ -35,8 +55,8 @@ async function show(bytes, name) {
     ].join('  ·  ')
     $('error').hidden = $('drop').hidden = true
     canvas.hidden = $('save').hidden = $('zoom').hidden = $('bgctl').hidden = false
-    $('zoom').textContent = 'Actual size'
   } catch (e) {
+    if (id !== latest) return
     fail(`Could not open ${name}: ${e.message}`)
   }
 }

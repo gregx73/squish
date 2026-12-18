@@ -115,20 +115,20 @@ static int encode_lossless2(Buf *b, const uint8_t *px, int w, int h, int ch) {
     return r;
 }
 
-/* SQI3 lossless models, stored in the quality byte */
+/* SQI4 lossless models, stored in the quality byte */
 enum { M_GRAPHICS, M_PHOTO_RGB, M_PHOTO_YCC, NMODEL };
 
-/* append the streams of one model: graphics = 1 stream, photo = 1 per channel */
+/* append the streams of one model: graphics = 1 stream, photo = 1 per band and channel */
 static int put_model(Buf *b, const uint8_t *px, int w, int h, int ch, int model) {
-    int ns = model == M_GRAPHICS ? 1 : ch, r = SQI_ENOMEM;
-    size_t cap = (size_t)w * h * (ch / ns) * 2 + 4096;
+    int nb = model == M_GRAPHICS ? 1 : photo_bands(w, h), ns = model == M_GRAPHICS ? 1 : nb * ch, r = SQI_ENOMEM;
+    size_t cap = (size_t)w * (h / nb + 1) * (ch * nb / ns) * 2 + 4096;
     for (int tries = 0; tries < 3 && r == SQI_ENOMEM; tries++, cap *= 4) {   /* grow on overflow (incompressible input) */
-        RC c[4]; int bad = 0;
+        RC c[4 * MAXBAND]; int bad = 0;
         int16_t *pl = to_planes(px, w, h, ch, w, 0, 0, model == M_PHOTO_YCC);
         uint8_t *tmp = malloc(cap * ns);
         if (!pl || !tmp) { free(pl); free(tmp); return SQI_ENOMEM; }
         for (int p = 0; p < ns; p++) { c[p].enc = 1; enc_init(&c[p].e, tmp + cap * p, cap); }
-        bad = model == M_GRAPHICS ? graphics(c, pl, w, h, ch) : photo(c, pl, w, h, ch, model == M_PHOTO_YCC);
+        bad = model == M_GRAPHICS ? graphics(c, pl, w, h, ch) : photo(c, pl, w, h, ch, model == M_PHOTO_YCC, 0, nb);
         for (int p = 0; p < ns; p++) { enc_flush(&c[p].e); bad |= c[p].e.overflow; }
         if (!bad) r = SQI_OK;
         for (int p = 0; p < ns && !r; p++) {
@@ -172,9 +172,44 @@ static int trial(const uint8_t *s, int ch, size_t *size, size_t *old) {
     return r;
 }
 
-/* SQI3 lossless: code with every model that did about as well as the best one on the sample, keep the smallest.
+#define PREVIEW 384            /* longest side of the preview */
+#define PREVIEW_MIN 4000000    /* pixels: smaller images decode fast enough without one */
+#define PREVIEW_MAX 512        /* decoders accept up to this */
+/* append u32 length + a small lossy .sqi of the image (box average); length 0 = no preview */
+static int put_preview(Buf *b, const uint8_t *px, int w, int h, int ch) {
+    uint8_t len[4] = {0}, *out = NULL; size_t n = 0; int r = SQI_OK;
+    if ((int64_t)w * h >= PREVIEW_MIN) {
+        int m = w > h ? w : h, pw = (int)((int64_t)w * PREVIEW / m), ph = (int)((int64_t)h * PREVIEW / m), alpha = ch == 2 || ch == 4;
+        if (pw < 1) pw = 1;
+        if (ph < 1) ph = 1;
+        uint8_t *s = malloc((size_t)pw * ph * ch);
+        if (!s) return SQI_ENOMEM;
+        for (int y = 0; y < ph; y++) for (int x = 0; x < pw; x++) {
+            int y0 = (int)((int64_t)y * h / ph), y1 = (int)((int64_t)(y + 1) * h / ph), x0 = (int)((int64_t)x * w / pw), x1 = (int)((int64_t)(x + 1) * w / pw);
+            if (y1 == y0) y1++;
+            if (x1 == x0) x1++;
+            uint64_t sum[4] = {0}, wt = 0, cnt = (uint64_t)(y1 - y0) * (x1 - x0);
+            for (int v = y0; v < y1; v++) for (int u = x0; u < x1; u++) {   /* color weighted by alpha */
+                const uint8_t *p = px + ((size_t)v * w + u) * ch; int a = alpha ? p[ch - 1] : 1;
+                for (int c = 0; c < ch - alpha; c++) sum[c] += (uint64_t)p[c] * a;
+                wt += a;
+            }
+            uint8_t *o = s + ((size_t)y * pw + x) * ch;
+            for (int c = 0; c < ch - alpha; c++) o[c] = (uint8_t)(wt ? (sum[c] + wt / 2) / wt : 0);
+            if (alpha) o[ch - 1] = (uint8_t)((wt + cnt / 2) / cnt);
+        }
+        r = sqi_encode(s, pw, ph, ch, 50, 0, &out, &n); free(s);
+    }
+    be32(len, (uint32_t)n);
+    if (!r) r = buf_put(b, len, 4);
+    if (!r && n) r = buf_put(b, out, n);
+    free(out);
+    return r;
+}
+
+/* SQI4 lossless: code with every model that did about as well as the best one on the sample, keep the smallest.
  * size: trial sizes, or NULL to try all models. */
-static int encode_lossless3(Buf *b, const uint8_t *px, int w, int h, int ch, const size_t *size) {
+static int encode_lossless4(Buf *b, const uint8_t *px, int w, int h, int ch, const size_t *size) {
     Buf best = {0}; int bm = 0, r = SQI_OK; size_t lim = SIZE_MAX;
     if (size) { for (int m = 0; m < NMODEL; m++) if (size[m] < lim) lim = size[m]; lim += lim / 12; }
     for (int m = 0; m < NMODEL && !r; m++) {
@@ -183,7 +218,8 @@ static int encode_lossless3(Buf *b, const uint8_t *px, int w, int h, int ch, con
         r = put_model(&t, px, w, h, ch, m);
         if (!r && (!best.p || t.n < best.n)) { free(best.p); best = t; bm = m; } else free(t.p);
     }
-    b->p[3] = '3'; b->p[4] = 0; b->p[14] = (uint8_t)bm;
+    b->p[3] = '4'; b->p[4] = 0; b->p[14] = (uint8_t)bm;
+    if (!r && bm != M_GRAPHICS) r = put_preview(b, px, w, h, ch);
     if (!r) r = buf_put(b, best.p, best.n);
     free(best.p);
     return r;
@@ -426,7 +462,7 @@ int sqi_encode(const uint8_t *px, int w, int h, int ch, int q, int ll, uint8_t *
     if (!px || !out || !outlen || w <= 0 || h <= 0 || ch < 1 || ch > 4 || (uint64_t)w * h > MAXPIX) return SQI_EARG;
     init_tables();
     q = q < 1 ? 1 : q > 100 ? 100 : q;
-    Buf best = {0}, t = {0}; size_t size[NMODEL], old = 0; int r = SQI_OK, want3 = 1, big;
+    Buf best = {0}, t = {0}; size_t size[NMODEL], old = 0; int r = SQI_OK, want4 = 1, big;
     uint8_t *s = sample(px, w, h, ch);
     big = s != NULL;
     if (big) { r = trial(s, ch, size, ll ? NULL : &old); free(s); }
@@ -437,12 +473,12 @@ int sqi_encode(const uint8_t *px, int w, int h, int ch, int q, int ll, uint8_t *
         r = start(&t, w, h, ch); if (!r) r = encode_lossless2(&t, px, w, h, ch);
         if (!r && big) {
             size_t m = size[0]; for (int k = 1; k < NMODEL; k++) if (size[k] < m) m = size[k];
-            want3 = (double)t.n * (double)m / (double)old < 1.25 * (double)best.n;
+            want4 = (double)t.n * (double)m / (double)old < 1.25 * (double)best.n;
         }
         if (!r) keep_smaller(&best, &t);
     }
-    if (!r && want3) {
-        r = start(&t, w, h, ch); if (!r) r = encode_lossless3(&t, px, w, h, ch, big ? size : NULL);
+    if (!r && want4) {
+        r = start(&t, w, h, ch); if (!r) r = encode_lossless4(&t, px, w, h, ch, big ? size : NULL);
         if (!r) keep_smaller(&best, &t);
     }
     free(t.p);
@@ -452,10 +488,11 @@ int sqi_encode(const uint8_t *px, int w, int h, int ch, int q, int ll, uint8_t *
 }
 
 int sqi_info(const uint8_t *f, size_t n, int *w, int *h, int *ch, int *ll, int *q) {
-    /* SQI3: lossless, quality byte = model. SQI2: lossy, and lossless from the older coder. SQI1: its lossless
-     * streams equal SQI2's and still decode; its lossy files used another quantizer. */
-    if (!f || n < HDR || memcmp(f, "SQI", 3) || f[4] > 1) return SQI_EFORMAT;
-    if (f[3] != '2' && !(f[3] == '1' && f[4] == 0) && !(f[3] == '3' && f[4] == 0 && f[14] < NMODEL)) return SQI_EFORMAT;
+    /* SQI4: lossless, quality byte = model. SQI2: lossy, and lossless from the older coder. SQI1: its lossless
+     * streams equal SQI2's and still decode; its lossy files used another quantizer. SQI3 was never widely used. */
+    if (!f || n < HDR || memcmp(f, "SQI", 3)) return SQI_EFORMAT;
+    if (f[3] != '4' && f[3] != '2' && !(f[3] == '1' && f[4] == 0)) return SQI_EVERSION;
+    if (f[4] > 1 || (f[3] == '4' && (f[4] || f[14] >= NMODEL))) return SQI_EFORMAT;
     uint32_t W = rd32(f + 5), H = rd32(f + 9);
     if (!W || !H || f[13] < 1 || f[13] > 4 || (uint64_t)W * H > MAXPIX) return SQI_EFORMAT;
     if (w) *w = (int)W;
@@ -466,40 +503,80 @@ int sqi_info(const uint8_t *f, size_t n, int *w, int *h, int *ch, int *ll, int *
     return SQI_OK;
 }
 
+static int is_photo(const uint8_t *f) { return f[3] == '4' && f[14] != M_GRAPHICS; }
+
+int sqi_preview(const uint8_t *f, size_t n, const uint8_t **p, size_t *len) {
+    int r = sqi_info(f, n, NULL, NULL, NULL, NULL, NULL), w, h; size_t pos = HDR;
+    if (!p || !len) return SQI_EARG;
+    *p = NULL; *len = 0;
+    if (r || !is_photo(f)) return r;
+    if ((r = get_stream(f, n, &pos, p, len))) return r;
+    if (*len && ((r = sqi_info(*p, *len, &w, &h, NULL, NULL, NULL)) || w > PREVIEW_MAX || h > PREVIEW_MAX)) { *p = NULL; *len = 0; return SQI_EFORMAT; }
+    if (!*len) *p = NULL;
+    return SQI_OK;
+}
+
+int sqi_part(const uint8_t *f, size_t n, int k, int *y, int *rows) {
+    int w, h, r = sqi_info(f, n, &w, &h, NULL, NULL, NULL);
+    if (r) return r;
+    int nb = is_photo(f) ? photo_bands(w, h) : 1;
+    if (k < 0 || k >= nb) return SQI_EARG;
+    if (y) *y = band_y(h, nb, k);
+    if (rows) *rows = band_y(h, nb, k + 1) - band_y(h, nb, k);
+    return nb;
+}
+
 static uint8_t clip8(double v) { v = nearbyint(v); return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+static uint8_t clipi(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+/* lossless bands b0 to b1 - 1 (files without bands: 0 to 1) */
+static int decode_lossless(const uint8_t *f, size_t n, int b0, int b1, uint8_t *out) {
+    int w, h, ch, q, r;
+    if ((r = sqi_info(f, n, &w, &h, &ch, NULL, &q))) return r;
+    int v4 = f[3] == '4', ph = is_photo(f), nc = ch >= 3 ? 3 : 1, ycc = nc == 3 && q == (v4 ? M_PHOTO_YCC : 1), nb = ph ? photo_bands(w, h) : 1;
+    size_t N = (size_t)w * (band_y(h, nb, b1) - band_y(h, nb, b0)), pos = HDR, sn;
+    const uint8_t *s; RC rc[4 * MAXBAND];
+    if (ph && (r = get_stream(f, n, &pos, &s, &sn))) return r;   /* preview */
+    for (int p = 0; p < (ph ? ch * b1 : 1); p++) {
+        if ((r = get_stream(f, n, &pos, &s, &sn))) return r;
+        int k = p - b0 * ch;
+        if (k >= 0) { rc[k].enc = 0; dec_init(&rc[k].d, s, sn); }
+    }
+    int16_t *pl = calloc(N * ch, sizeof(int16_t));
+    if (!pl) return SQI_ENOMEM;
+    r = !v4 ? lossless(rc, pl, w, h, ch, ycc) : ph ? photo(rc, pl, w, h, ch, ycc, b0, b1) : graphics(rc, pl, w, h, ch);
+    if (r) { free(pl); return SQI_ENOMEM; }
+    for (size_t i = 0; i < N; i++) {
+        uint8_t *o = out + i * ch;
+        if (ycc) {
+            int Y = pl[i], co = pl[N + i], cg = pl[2 * N + i];
+            int t = Y - (cg >> 1), G = cg + t, B = t - (co >> 1), R = B + co;
+            o[0] = clipi(R); o[1] = clipi(G); o[2] = clipi(B);
+        } else for (int c = 0; c < nc; c++) o[c] = clipi(pl[c * N + i]);
+        if (ch == 2 || ch == 4) o[ch - 1] = clipi(pl[(size_t)(ch - 1) * N + i]);
+    }
+    free(pl);
+    return SQI_OK;
+}
+
+int sqi_decode_part(const uint8_t *f, size_t n, int k, uint8_t *out) {
+    int nb = sqi_part(f, n, k, NULL, NULL);
+    if (nb < 0) return nb;
+    if (nb == 1) return sqi_decode(f, n, out);
+    if (!out) return SQI_EARG;
+    init_tables();
+    return decode_lossless(f, n, k, k + 1, out);
+}
 
 int sqi_decode(const uint8_t *f, size_t n, uint8_t *out) {
     int w, h, ch, ll, q, r;
     if ((r = sqi_info(f, n, &w, &h, &ch, &ll, &q))) return r;
     if (!out) return SQI_EARG;
     init_tables();
+    if (ll) return decode_lossless(f, n, 0, sqi_part(f, n, 0, NULL, NULL), out);
     size_t N = (size_t)w * h, pos = HDR, sn;
     const uint8_t *s;
     int alpha = ch == 2 || ch == 4, nc = ch >= 3 ? 3 : 1;
-    if (ll) {
-        int v3 = f[3] == '3', ycc = nc == 3 && q == (v3 ? M_PHOTO_YCC : 1), ns = v3 && q != M_GRAPHICS ? ch : 1;
-        RC rc[4];
-        for (int p = 0; p < ns; p++) {
-            if ((r = get_stream(f, n, &pos, &s, &sn))) return r;
-            rc[p].enc = 0; dec_init(&rc[p].d, s, sn);
-        }
-        int16_t *pl = calloc(N * ch, sizeof(int16_t));
-        if (!pl) return SQI_ENOMEM;
-        if (!v3) r = lossless(rc, pl, w, h, ch, ycc);
-        else r = q == M_GRAPHICS ? graphics(rc, pl, w, h, ch) : photo(rc, pl, w, h, ch, ycc);
-        if (r) { free(pl); return SQI_ENOMEM; }
-        for (size_t i = 0; i < N; i++) {
-            uint8_t *o = out + i * ch;
-            if (ycc) {
-                int Y = pl[i], co = pl[N + i], cg = pl[2 * N + i];
-                int t = Y - (cg >> 1), G = cg + t, B = t - (co >> 1), R = B + co;
-                o[0] = clip8(R); o[1] = clip8(G); o[2] = clip8(B);
-            } else for (int c = 0; c < nc; c++) o[c] = clip8(pl[c * N + i]);
-            if (alpha) o[ch - 1] = clip8(pl[(size_t)(ch - 1) * N + i]);
-        }
-        free(pl);
-        return SQI_OK;
-    }
     q = q < 1 ? 1 : q > 100 ? 100 : q;
     double *P[3] = {0};
     r = SQI_OK;

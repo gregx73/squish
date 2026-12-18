@@ -36,13 +36,17 @@ def _load():
     P, I, Z, IP = ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int)
     lib.sqi_info.argtypes = [ctypes.c_char_p, Z, IP, IP, IP, IP, IP]
     lib.sqi_decode.argtypes = [ctypes.c_char_p, Z, P]
+    lib.sqi_preview.argtypes = [ctypes.c_char_p, Z, ctypes.POINTER(P), ctypes.POINTER(Z)]
+    lib.sqi_part.argtypes = [ctypes.c_char_p, Z, I, IP, IP]
+    lib.sqi_decode_part.argtypes = [ctypes.c_char_p, Z, I, P]
     lib.sqi_encode.argtypes = [P, I, I, I, I, I, ctypes.POINTER(P), ctypes.POINTER(Z)]
     lib.sqi_free.argtypes = [P]
     return lib
 
 
 _lib = _load()
-_ERRORS = {-1: "not a .sqi file (or corrupt/truncated)", -2: "out of memory", -3: "invalid argument"}
+_ERRORS = {-1: "not a .sqi file (or corrupt/truncated)", -2: "out of memory", -3: "invalid argument",
+           -4: "this .sqi format version is not supported: encode the image again from the original"}
 
 
 def _check(r):
@@ -59,7 +63,7 @@ def read_header(data):
 
 
 def format_version(data):
-    """Format version, the digit in the magic (3 for \"SQI3\"). Valid once read_header accepted the file."""
+    """Format version, the digit in the magic (4 for \"SQI4\"). Valid once read_header accepted the file."""
     return data[3] - ord("0")
 
 
@@ -87,6 +91,13 @@ def decode(data):
     out = np.empty((h, w, ch), np.uint8)
     _check(_lib.sqi_decode(data, len(data), out.ctypes.data_as(ctypes.c_void_p)))
     return out
+
+
+def preview(data):
+    """Bytes of the small .sqi inside large lossless photos, or None."""
+    p, n = ctypes.c_void_p(), ctypes.c_size_t()
+    _check(_lib.sqi_preview(data, len(data), ctypes.byref(p), ctypes.byref(n)))
+    return ctypes.string_at(p, n.value) if n.value else None
 
 
 # ---------------------------------------------------------------- image I/O helpers

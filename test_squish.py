@@ -1,4 +1,5 @@
 import base64
+import ctypes
 import hashlib
 import io
 
@@ -65,7 +66,47 @@ def test_lossless_edge_cases():
         assert np.array_equal(squish.decode(d), a), a.shape
         assert len(d) < a.size * 1.1 + 200, (a.shape, len(d))                               # never blows up
     assert len(squish.encode(page, lossless=True)) < png_size(page) / 2
-    assert squish.encode(page, 50)[:5] == b"SQI3\0"                                         # a lossy request keeps lossless when smaller
+    assert squish.encode(page, 50)[:5] == b"SQI4\0"                                         # a lossy request keeps lossless when smaller
+
+
+def parts(d):
+    _, w, h, ch, _ = squish.read_header(d)
+    y, rows, out, k, nb = ctypes.c_int(), ctypes.c_int(), [], 0, 1
+    while k < nb:
+        nb = squish._lib.sqi_part(d, len(d), k, ctypes.byref(y), ctypes.byref(rows))
+        assert nb > 0 and y.value == sum(len(p) for p in out)
+        out.append(np.empty((rows.value, w, ch), np.uint8))
+        assert squish._lib.sqi_decode_part(d, len(d), k, out[-1].ctypes.data_as(ctypes.c_void_p)) == 0
+        k += 1
+    assert squish._lib.sqi_part(d, len(d), nb, None, None) < 0 and squish._lib.sqi_part(d, len(d), -1, None, None) < 0
+    return out
+
+
+def test_parts_and_preview():
+    for h, w, ch, nparts, has_preview in [(511, 4200, 1, 1, False), (512, 4200, 1, 2, False), (513, 4200, 1, 2, False),
+                                          (1001, 4000, 2, 3, True)]:
+        a = synth(h, w, ch)
+        d = squish.encode(a, lossless=True)
+        assert d[14] > 0, "expected a photo file"
+        assert np.array_equal(squish.decode(d), a), a.shape
+        ps = parts(d)
+        assert len(ps) == nparts and np.array_equal(np.concatenate(ps), a), (a.shape, len(ps))
+        p = squish.preview(d)
+        assert (p is not None) == has_preview, a.shape
+        if p:
+            small = squish.decode(p)
+            assert max(small.shape[:2]) == 384 and small.shape[2] == ch
+            assert abs(small[..., -1].mean() - a[..., -1].mean()) < 4 and len(p) < len(d) / 50   # alpha (color is weighted by it)
+            at = squish.HEADER.size
+            for bad in (d[:at] + b"\xff\xff\xff\xff" + d[at + 4:],             # length past the end
+                        d[:at + 4 + 5] + b"\0\0\x40\0" + d[at + 4 + 9:],       # claims to be 16384 wide
+                        d[:at + 4] + b"XXXX" + d[at + 8:]):                      # not a .sqi
+                try:
+                    squish.preview(bad)
+                    assert False, "bad preview accepted"
+                except ValueError:
+                    pass
+    assert squish.preview(squish.encode(synth(40, 40, 3), 80)) is None
 
 
 def test_lossy():
@@ -85,14 +126,14 @@ def test_lossy():
 def test_format_versions():
     a = synth(40, 56, 3)
     ll, lossy = squish.encode(a, lossless=True), squish.encode(a, 80)
-    assert ll[:4] == b"SQI3" and lossy[:4] == b"SQI2"
-    for ch, old in OLD_LOSSLESS.items():  # files written before SQI3; the same stream was also used in SQI1
+    assert ll[:4] == b"SQI4" and lossy[:4] == b"SQI2"
+    for ch, old in OLD_LOSSLESS.items():  # files written before SQI4; the same stream was also used in SQI1
         old = base64.b64decode(old)
         assert np.array_equal(squish.decode(old), synth(24, 37, ch, seed=ch))
         assert np.array_equal(squish.decode(b"SQI1" + old[4:]), synth(24, 37, ch, seed=ch))
     for (q, ch), want in LOSSY_SHA256.items():  # lossy output has not changed
         assert hashlib.sha256(squish.encode(synth(48, 40, ch, seed=ch), q)).hexdigest() == want, (q, ch)
-    for bad in (b"SQI4" + ll[4:], b"SQI3" + lossy[4:], ll[:14] + b"\3" + ll[15:]):  # unknown version, mode or model
+    for bad in (b"SQI3" + ll[4:], b"SQI5" + ll[4:], b"SQI4" + lossy[4:], ll[:14] + b"\3" + ll[15:]):  # version, mode or model
         try:
             squish.decode(bad)
             assert False, "accepted"
@@ -129,6 +170,7 @@ def test_corrupt_input_does_not_crash():
 if __name__ == "__main__":
     test_lossless_roundtrip()
     test_lossless_edge_cases()
+    test_parts_and_preview()
     test_lossy()
     test_format_versions()
     test_corrupt_input_does_not_crash()

@@ -5,7 +5,7 @@ import Foundation
 import ImageIO
 
 struct SquishInfo {
-    let version: Int, width: Int, height: Int, channels: Int, lossless: Bool, quality: Int   // version: digit in the magic, 3 = "SQI3"
+    let version: Int, width: Int, height: Int, channels: Int, lossless: Bool, quality: Int   // version: digit in the magic, 4 = "SQI4"
     var summary: String { lossless ? "lossless" : "lossy q\(quality)" }
     var format: String { "format v\(version)" }
 }
@@ -16,6 +16,7 @@ enum SquishError: LocalizedError {
         switch self {
         case .codec(-1): return "Not a valid Squish (.sqi) file, or it is damaged."
         case .codec(-2): return "Out of memory."
+        case .codec(-4): return "This .sqi format version is not supported. Encode the image again from the original."
         case .codec(let c): return "Squish codec error \(c)."
         case .unreadable: return "The image could not be read."
         case .tooLarge(let w, let h): return "\(w) × \(h) is too large to preview. Open it in Squish Viewer."
@@ -34,12 +35,12 @@ enum Squish {
     /// Decode .sqi bytes to a CGImage (sRGB, or gray for 1-channel files).
     /// Quick Look decodes files without a click (Finder thumbnails), so it refuses headers claiming more pixels than this:
     /// a few bytes can claim a huge image (decompression bomb). Opening a file in the app has no extra limit.
-    /// Lossless SQI3 files decode several times slower, so they get a lower limit.
-    static let quickLookMaxPixels = 50_000_000, quickLookMaxPixelsV3 = 12_500_000
+    /// Lossless SQI4 files decode several times slower, so they get a lower limit.
+    static let quickLookMaxPixels = 50_000_000, quickLookMaxPixelsV4 = 12_500_000
 
     static func decode(_ data: Data, quickLook: Bool = false) throws -> (CGImage, SquishInfo) {
         let info = try info(data)
-        let maxPixels = !quickLook ? Int.max : info.version >= 3 ? quickLookMaxPixelsV3 : quickLookMaxPixels
+        let maxPixels = !quickLook ? Int.max : info.version >= 4 ? quickLookMaxPixelsV4 : quickLookMaxPixels
         guard info.width * info.height <= maxPixels else { throw SquishError.tooLarge(info.width, info.height) }
         var px = [UInt8](repeating: 0, count: info.width * info.height * info.channels)
         let r = data.withUnsafeBytes { src in
@@ -47,6 +48,16 @@ enum Squish {
         }
         guard r == 0 else { throw SquishError.codec(r) }
         return (try makeImage(px, info.width, info.height, info.channels), info)
+    }
+
+    /// The small image stored inside large lossless photos, or nil. Takes milliseconds.
+    static func preview(_ data: Data) -> CGImage? {
+        let small: Data? = data.withUnsafeBytes {
+            var p: UnsafePointer<UInt8>? = nil, n = 0
+            guard sqi_preview($0.bindMemory(to: UInt8.self).baseAddress, data.count, &p, &n) == 0, let p else { return nil }
+            return Data(bytes: p, count: n)
+        }
+        return small.flatMap { try? decode($0).0 }
     }
 
     /// Encode a CGImage. Fully opaque alpha is dropped; gray images are stored as 1 (or 2) channels.

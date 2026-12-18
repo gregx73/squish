@@ -1,10 +1,10 @@
-/* Squish (.sqi) lossless coder v3: many small models predict each bit, a logistic mixer blends them.
+/* Squish (.sqi) lossless coder (SQI4): many small models predict each bit, a logistic mixer blends them.
  * Included by sqi_codec.c after sqi_coder.c (uses its range coder). Integer arithmetic only, so every
  * platform decodes the same pixels. Encoder and decoder share one code path per mode (RC.enc). */
 #include <sched.h>
 #include <stdatomic.h>
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-#define PLANE_THREADS 0   /* WebAssembly without threads: planes run one after another */
+#define PLANE_THREADS 0   /* WebAssembly without threads: bands and planes run one after another */
 #else
 #define PLANE_THREADS 1
 #endif
@@ -79,24 +79,32 @@ static int mix_init(Mix *m, int nin, int ns, const int *size, int size2, int lr,
     for (int i = 0; i < size2 * ns; i++) m->w2[i] = 65536 / ns;
     return 0;
 }
-static int mix_p(Mix *m) {
-    int64_t t = 0;
-    for (int s = 0; s < m->ns; s++) {
-        const int32_t *w = m->w[s] + (size_t)m->sel[s] * m->nin; int32_t d = 0;
-        for (int i = 0; i < m->nin; i++) d += (w[i] >> 5) * m->x[i];
-        d >>= 11; int o = d > STMAX ? STMAX : d < -STMAX ? -STMAX : d;
+#define INL static inline __attribute__((always_inline))
+typedef int32_t V4 __attribute__((vector_size(16), aligned(4), may_alias));   /* clang and gcc, any CPU: 4 x int32 */
+#define VP(p) ((V4 *)(p))
+INL int hsum(V4 v) { return v[0] + v[1] + v[2] + v[3]; }
+INL V4 vclamp(V4 v, int lim) {
+    const V4 hi = {lim, lim, lim, lim}, lo = -hi; V4 c = v > hi; v = (hi & c) | (v & ~c); c = v < lo; return (lo & c) | (v & ~c);
+}
+/* nin (a multiple of 4) and ns are compile-time constants at every call */
+INL int mix_p(Mix *m, const int nin, const int ns) {
+    int64_t t = 0; const V4 *x = VP(m->x);
+    for (int s = 0; s < ns; s++) {
+        const V4 *w = VP(m->w[s] + (size_t)m->sel[s] * nin); V4 d = (w[0] >> 5) * x[0];
+        for (int i = 1; i < nin / 4; i++) d += (w[i] >> 5) * x[i];
+        int o = hsum(d) >> 11; o = o > STMAX ? STMAX : o < -STMAX ? -STMAX : o;
         m->out[s] = o; m->pr[s] = squash(o);
-        t += (int64_t)m->w2[m->sel2 * m->ns + s] * o;
+        t += (int64_t)m->w2[m->sel2 * ns + s] * o;
     }
     t >>= 16; m->p = squash(t > STMAX ? STMAX : t < -STMAX ? -STMAX : (int)t);
     return m->p;
 }
-static void mix_upd(Mix *m, int b) {
-    int y = b ? 65535 : 0, e2 = y - m->p;
-    for (int s = 0; s < m->ns; s++) {
-        int32_t *w = m->w[s] + (size_t)m->sel[s] * m->nin; int e = (y - m->pr[s]) * m->lr >> 4;
-        for (int i = 0; i < m->nin; i++) { int32_t v = w[i] + ((m->x[i] * e + 8192) >> 14); w[i] = v > WMAX ? WMAX : v < -WMAX ? -WMAX : v; }
-        int32_t *w2 = &m->w2[m->sel2 * m->ns + s], v2 = *w2 + ((m->out[s] * e2 + 65536) >> 17);
+INL void mix_upd(Mix *m, int b, const int nin, const int ns) {
+    const int y = b ? 65535 : 0, e2 = y - m->p; const V4 *x = VP(m->x);
+    for (int s = 0; s < ns; s++) {
+        V4 *w = VP(m->w[s] + (size_t)m->sel[s] * nin); const int e = (y - m->pr[s]) * m->lr >> 4;
+        for (int i = 0; i < nin / 4; i++) w[i] = vclamp(w[i] + ((x[i] * e + 8192) >> 14), WMAX);
+        int32_t *w2 = &m->w2[m->sel2 * ns + s], v2 = *w2 + ((m->out[s] * e2 + 65536) >> 17);
         *w2 = v2 > WMAX ? WMAX : v2 < -WMAX ? -WMAX : v2;
     }
 }
@@ -124,32 +132,57 @@ static void apm_upd(Apm *a, int b) {
  * x and the target are relative to a local base, |.| <= 510, so A and b stay below 2^31. */
 #define NOLS 3
 #define OMAX 24
-typedef struct { int n, sh, mul, base; int32_t A[OMAX][OMAX], b[OMAX], w[OMAX], x[OMAX]; } Ols;
+#define SWEEP 8          /* each weight is refreshed every 8th pixel: 0.1% larger files, much faster */
+typedef struct { int n, sh, mul, base; int32_t A[OMAX][OMAX], b[OMAX], w[OMAX], x[OMAX], hx[SWEEP][OMAX], hv[SWEEP]; } Ols;
 static void ols_init(Ols *o, int n, int sh) { memset(o, 0, sizeof *o); o->n = n; o->sh = sh; o->mul = sh > 8 ? 4 : 16; }
 static int ols_pred(const Ols *o) {   /* Q6 */
     int64_t s = 0; for (int i = 0; i < o->n; i++) s += (int64_t)o->w[i] * o->x[i];
     return o->base * 64 + (int)(s >> 10);
 }
-#define SWEEP 4          /* refresh every 4th weight per pixel: 0.1% larger files, much faster */
-static void ols_upd(Ols *o, int v, int phase) {
-    int n = o->n, sh = o->sh, half = 1 << (sh - 1); v -= o->base;
-    for (int i = 0; i < n; i++) {
-        int32_t xi = o->x[i] * o->mul, *A = o->A[i];
-        for (int j = 0; j < n; j++) A[j] += xi * o->x[j] - ((A[j] + half) >> sh);
-        o->b[i] += xi * v - ((o->b[i] + half) >> sh);
+/* Row i of A and b is only needed when weight i is refreshed, every SWEEP pixels: the pixels since then are
+ * added at that point, in one go, with one decay step. */
+typedef int64_t L2 __attribute__((vector_size(16)));
+typedef int32_t I2 __attribute__((vector_size(8), aligned(4), may_alias));
+INL int64_t dot64(const int32_t *a, const int32_t *b, const int n) {   /* 32 x 32 -> 64 bit products */
+    L2 s = {0, 0}, t = {0, 0};
+    for (int j = 0; j < n; j += 4) {
+        s += __builtin_convertvector(*(const I2 *)(a + j), L2) * __builtin_convertvector(*(const I2 *)(b + j), L2);
+        t += __builtin_convertvector(*(const I2 *)(a + j + 2), L2) * __builtin_convertvector(*(const I2 *)(b + j + 2), L2);
     }
-    for (int i = phase % SWEEP; i < n; i += SWEEP) {
-        int64_t r = 0; const int32_t *A = o->A[i];
-        for (int j = 0; j < n; j++) r += (int64_t)A[j] * o->w[j];
-        int64_t nw = o->w[i] + ((int64_t)o->b[i] * 65536 - r) / ((int64_t)A[i] + (A[i] >> 8) + 256 * o->mul);
-        o->w[i] = nw > (1 << 20) ? (1 << 20) : nw < -(1 << 20) ? -(1 << 20) : (int32_t)nw;
+    s += t; return s[0] + s[1];
+}
+INL void ols_upd_n(Ols *o, int v, unsigned phase, const int n) {
+    const int sh = o->sh - 3 /* log2(SWEEP) */, half = 1 << (sh - 1), k = phase % SWEEP, mul = o->mul;
+    for (int j = 0; j < n / 4; j++) VP(o->hx[k])[j] = VP(o->x)[j];
+    o->hv[k] = v - o->base;
+    int32_t *w = o->w;
+    for (int i = k; i < n; i += SWEEP) {
+        int32_t *A = o->A[i], m[SWEEP], b = o->b[i]; V4 *a = VP(A);
+        b -= (b + half) >> sh;
+        for (int q = 0; q < SWEEP; q++) { m[q] = o->hx[q][i] * mul; b += m[q] * o->hv[q]; }
+        o->b[i] = b;
+        for (int j = 0; j < n / 4; j++) {
+            V4 z = a[j]; z -= (z + half) >> sh;
+            for (int q = 0; q < SWEEP; q++) z += VP(o->hx[q])[j] * m[q];
+            a[j] = z;
+        }
+        int64_t nw = w[i] + ((int64_t)b * 65536 - dot64(A, w, n)) / ((int64_t)A[i] + (A[i] >> 8) + 256 * mul);
+        w[i] = nw > (1 << 20) ? (1 << 20) : nw < -(1 << 20) ? -(1 << 20) : (int32_t)nw;
+    }
+}
+static void ols_upd(Ols *o, int v, unsigned phase) {
+    switch (o->n) {
+        case 8: ols_upd_n(o, v, phase, 8); break; case 12: ols_upd_n(o, v, phase, 12); break;
+        case 16: ols_upd_n(o, v, phase, 16); break; case 20: ols_upd_n(o, v, phase, 20); break;
+        default: ols_upd_n(o, v, phase, 24);
     }
 }
 
 #define NSUB 8           /* sub-predictors that get blended */
-#define NPAR 4           /* inputs from logistic distributions around a prediction */
-#define NCT 10           /* inputs from adaptive counters */
+#define NPAR 3           /* inputs from logistic distributions around a prediction */
+#define NCT 8           /* inputs from adaptive counters */
 #define NNODE 48
+#define NIN (NPAR + NCT + 1)   /* multiple of 4 */
 static int q9(int d) { int a = iabs(d), q = a == 0 ? 0 : a <= 2 ? 1 : a <= 6 ? 2 : a <= 16 ? 3 : 4; return d < 0 ? 4 - q : 4 + q; }
 static int lg2q(int a) {   /* log scale, 4 steps per octave */
     if (a < 4) return a;
@@ -168,11 +201,12 @@ static inline int cdf(const Par *q, int v) {   /* P(X <= v) */
  * planes p-1 and p-2, so decoders may run them on parallel threads (or one after another). */
 typedef struct Photo {
     RC *c; int16_t *pl, *err; int w, h, np, p, ycc;   /* err: final prediction errors of all planes, Q6 */
-    int32_t *se, *bias; Ctr *ct; Ols *ol; Mix mx; Apm ap[2];
+    size_t ps;                                        /* distance between planes in pl: the pixels of the whole image */
+    int32_t *se, *bias; Ctr *ct; Ols *ol; Mix mx; Apm ap;
     atomic_size_t *done;                              /* pixels finished, per plane */
 } Photo;
 static void photo_free(Photo *t) {
-    free(t->se); free(t->bias); free(t->ct); free(t->ol); mix_free(&t->mx); free(t->ap[0].t); free(t->ap[1].t);
+    free(t->se); free(t->bias); free(t->ct); free(t->ol); mix_free(&t->mx); free(t->ap.t);
 }
 static int photo_init(Photo *t) {
     static const int sz[3] = {NNODE * 24, NNODE * 16, NNODE * 9};
@@ -181,12 +215,12 @@ static int photo_init(Photo *t) {
     t->se = calloc((size_t)(NSUB + 1) * 2 * ((size_t)t->w + 8), sizeof(int32_t));
     t->bias = calloc(2 * 2048 * 2, sizeof(int32_t));
     t->ct = malloc(nc * sizeof(Ctr)); t->ol = malloc(NOLS * sizeof(Ols));
-    if (!t->se || !t->bias || !t->ct || !t->ol || mix_init(&t->mx, NPAR + NCT + 1, 3, sz, NNODE, 6, 65536 / 5)
-        || apm_init(&t->ap[0], NNODE * 64) || apm_init(&t->ap[1], NNODE * 64)) return -1;
+    if (!t->se || !t->bias || !t->ct || !t->ol || mix_init(&t->mx, NIN, 3, sz, NNODE, 6, 65536 / 5)
+        || apm_init(&t->ap, NNODE * 64)) return -1;
     for (size_t i = 0; i < nc; i++) t->ct[i] = CTR0;
-    ols_init(&t->ol[0], indep ? 12 : t->p == 1 ? 16 : 20, 7);
-    ols_init(&t->ol[1], indep ? 18 : t->p == 1 ? 20 : 24, 10);
-    ols_init(&t->ol[2], indep ? 6 : 10, 5);
+    ols_init(&t->ol[0], indep || t->p == 1 ? 12 : 16, 7);
+    ols_init(&t->ol[1], indep ? 16 : t->p == 1 ? 20 : 24, 10);
+    ols_init(&t->ol[2], indep ? 8 : 12, 5);
     return 0;
 }
 
@@ -201,7 +235,7 @@ static void *photo_plane(void *arg) {
     const size_t n = (size_t)w * h, stride = (size_t)w + 8;
     const int indep = p == 0 || (t->np != 3 && p == t->np - 1), chroma = ycc && (p == 1 || p == 2);
     const int lo = chroma ? -255 : 0, hi = 255;
-    int16_t *P = t->pl + (size_t)p * n, *Q = p ? P - n : NULL, *R = p > 1 ? Q - n : NULL;
+    int16_t *P = t->pl + (size_t)p * t->ps, *Q = p ? P - t->ps : NULL, *R = p > 1 ? Q - t->ps : NULL;
     int16_t *e0p = t->err + (size_t)p * n, *e1p = p ? e0p - n : NULL, *e2p = p > 1 ? e1p - n : NULL;
     Mix *M = &t->mx;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
@@ -256,22 +290,20 @@ static void *photo_plane(void *arg) {
         mu = clampi(mu + (B1[0] / (B1[1] + 4) + B2[0] / (B2[1] + 4)) / 2, lo * 64, hi * 64);
         int m = clampi((mu + 32) >> 6, lo, hi);
         int sc = act * 2 + grad * 16 + iabs(rp) * 12, qs = clampi(lg2q(sc >> 7), 0, 47);
-        int qg = clampi(lg2q(grad), 0, 31), qr = clampi(lg2q(iabs(rp) >> 5), 0, 31), qr2 = clampi(lg2q(iabs(rp2) >> 5), 0, 15);
+        int qg = clampi(lg2q(grad), 0, 31), qr = clampi(lg2q(iabs(rp) >> 5), 0, 31);
         Par pr[NPAR]; int Fa[NPAR], Fb[NPAR];
         par_set(&pr[0], mu, 20 + sc / 40); par_set(&pr[1], sub[0], 20 + loc[0] / 13);
-        par_set(&pr[2], sub[1], 20 + loc[1] / 13); par_set(&pr[3], mu, 12 + (aW + aN) / 4);
+        par_set(&pr[2], sub[1], 20 + loc[1] / 13);
         for (int k = 0; k < NPAR; k++) { Fa[k] = 0; Fb[k] = 65536; }
         int cx[NCT] = {
             qs * 8 + ((mu >> 3) & 7),
             qa * 32 + qg,
             sgq(r0[-1], 48, 15) * 32 + sgq(r1[0], 48, 15),
             tex * 32 + qa,
-            sgq(sub[0] - mu, 16, 15) * 32 + sgq(sub[1] - mu, 16, 15),
             sgq(rp, 32, 31) * 32 + qa,
             sgq(W * 64 - mu, 128, 15) * 32 + sgq(N * 64 - mu, 128, 15),
             (m - lo) * 4 + clampi(qa / 6, 0, 3),
-            sgq(rp, 48, 15) * 32 + sgq(rp2, 48, 15),
-            (qr * 8 + qr2 / 2) * 8 + qa / 4};
+            sgq(rp, 48, 15) * 32 + sgq(rp2, 48, 15)};
         Ctr *cp[NCT]; for (int k = 0; k < NCT; k++) cp[k] = t->ct + ((size_t)k * 4096 + (size_t)cx[k]) * NNODE;
         int s0 = clampi(qs / 2, 0, 23), s1 = qr / 2, s2 = clampi(lg2q(iabs(sub[0] - sub[1]) >> 3) / 2, 0, 8);
         /* find v in [lo, hi] by yes/no questions "v > cut?": which side of m, doubling steps outward, then bisection */
@@ -287,9 +319,9 @@ static void *photo_plane(void *arg) {
             for (int k = 0; k < NCT; k++) M->x[NPAR + k] = stretch(cp[k][nd] >> 16);
             M->x[NPAR + NCT] = 256;
             M->sel[0] = nd * 24 + s0; M->sel[1] = nd * 16 + s1; M->sel[2] = nd * 9 + s2; M->sel2 = nd;
-            int pm = mix_p(M), p1 = apm_p(&t->ap[0], pm, nd * 64 + qs), p2 = apm_p(&t->ap[1], pm, nd * 64 + tex);
-            int bt = mbit(c, (pm * 2 + p1 + p2 + 2) >> 2, v > cut);
-            mix_upd(M, bt); apm_upd(&t->ap[0], bt); apm_upd(&t->ap[1], bt);
+            int pm = mix_p(M, NIN, 3), p1 = apm_p(&t->ap, pm, nd * 64 + tex);
+            int bt = mbit(c, (pm + p1 + 1) >> 1, v > cut);
+            mix_upd(M, bt, NIN, 3); apm_upd(&t->ap, bt);
             for (int k = 0; k < NCT; k++) ctr_upd(&cp[k][nd], bt, 60);
             if (bt) { a = cut + 1; memcpy(Fa, Fc, sizeof Fa); } else { b = cut; memcpy(Fb, Fc, sizeof Fb); }
             if (phase == 0) { dir = bt; phase = 1; node = first = 1 + dir * 23; }
@@ -310,7 +342,7 @@ static void *photo_plane(void *arg) {
         }
         B1[0] += v * 64 - mu0; if (++B1[1] >= 128) { B1[0] /= 2; B1[1] /= 2; }
         B2[0] += v * 64 - mu0; if (++B2[1] >= 128) { B2[0] /= 2; B2[1] /= 2; }
-        for (int o = 0; o < NOLS; o++) ols_upd(&t->ol[o], v, x + y);
+        for (int o = 0; o < NOLS; o++) ols_upd(&t->ol[o], v, (unsigned)i);
 #undef AT
 #undef ER
     }
@@ -318,18 +350,18 @@ static void *photo_plane(void *arg) {
     return NULL;
 }
 
-/* code all planes, each with its own range coder */
-static int photo(RC *c, int16_t *pl, int w, int h, int np, int ycc) {
+/* code all planes of one band, each with its own range coder; par = planes on parallel threads */
+static int photo_band(RC *c, int16_t *pl, size_t ps, int w, int h, int np, int ycc, int par) {
     size_t n = (size_t)w * h; int r = 0, started[4] = {0}; pthread_t th[4]; atomic_size_t done[4];
     int16_t *err = malloc(n * np * sizeof(int16_t)); Photo t[4]; memset(t, 0, sizeof t);
     for (int p = 0; p < np; p++) {
-        Photo q = {.c = &c[p], .pl = pl, .err = err, .w = w, .h = h, .np = np, .p = p, .ycc = ycc, .done = done};
+        Photo q = {.c = &c[p], .pl = pl, .ps = ps, .err = err, .w = w, .h = h, .np = np, .p = p, .ycc = ycc, .done = done};
         t[p] = q; atomic_init(&done[p], 0);
         if (!err || r) r = -1; else r = photo_init(&t[p]);
     }
     if (!r) {   /* in order, so a plane that cannot get a thread finds its inputs coming or ready */
         for (int p = 0; p < np; p++) {
-            if (PLANE_THREADS && p < np - 1 && n > 4096) started[p] = !pthread_create(&th[p], NULL, photo_plane, &t[p]);
+            if (par && p < np - 1 && n > 4096) started[p] = !pthread_create(&th[p], NULL, photo_plane, &t[p]);
             if (!started[p]) photo_plane(&t[p]);
         }
         for (int p = 0; p < np; p++) if (started[p]) pthread_join(th[p], NULL);
@@ -339,20 +371,60 @@ static int photo(RC *c, int16_t *pl, int w, int h, int np, int ycc) {
     return r;
 }
 
+/* Photos are cut into horizontal bands that know nothing of each other, so each can have its own thread. */
+#define MAXBAND 16
+#define BANDPX (1 << 20)
+static int photo_bands(int w, int h) {
+    int64_t b = (int64_t)w * h / BANDPX;
+    if (b > h / 256) b = h / 256;
+    return b < 1 ? 1 : b > MAXBAND ? MAXBAND : (int)b;
+}
+static inline int band_y(int h, int nb, int b) { return (int)((int64_t)h * b / nb); }
+typedef struct { RC *c; int16_t *pl; int w, h, np, ycc, nb, b0, b1; size_t ps; atomic_int next, bad; } Bands;
+static void *band_worker(void *arg) {
+    Bands *t = arg; int b, top = band_y(t->h, t->nb, t->b0);
+    while ((b = atomic_fetch_add(&t->next, 1)) < t->b1) {
+        int y = band_y(t->h, t->nb, b), rows = band_y(t->h, t->nb, b + 1) - y;
+        if (photo_band(t->c + (b - t->b0) * t->np, t->pl + (size_t)(y - top) * t->w, t->ps, t->w, rows, t->np, t->ycc, PLANE_THREADS && t->b1 - t->b0 < 4))
+            atomic_store(&t->bad, 1);
+    }
+    return NULL;
+}
+#define WORKERS 8        /* each takes about 20 MB */
+/* Code bands b0 to b1 - 1 of an image of w x h. pl: only the rows of those bands; c: one range coder per band and plane. */
+static int photo(RC *c, int16_t *pl, int w, int h, int np, int ycc, int b0, int b1) {
+    Bands t = {.c = c, .pl = pl, .w = w, .h = h, .np = np, .ycc = ycc, .nb = photo_bands(w, h), .b0 = b0, .b1 = b1};
+    t.ps = (size_t)w * (band_y(h, t.nb, b1) - band_y(h, t.nb, b0));
+    atomic_init(&t.next, b0); atomic_init(&t.bad, 0);
+    pthread_t th[WORKERS]; int nt = 0;
+    while (PLANE_THREADS && nt < WORKERS - 1 && nt < b1 - b0 - 1 && !pthread_create(&th[nt], NULL, band_worker, &t)) nt++;
+    band_worker(&t);
+    while (nt) pthread_join(th[--nt], NULL);
+    return atomic_load(&t.bad) ? -1 : 0;
+}
+
 /* ======================== graphics path ======================== */
 /* Pixels are coded whole. Up to 6 candidate colors (from two long-range match models and the neighbors) are
  * tried with one yes/no question each; if none fits, the channels are coded bit by bit. All questions are
  * predicted from hashed contexts of growing neighborhoods. */
-#define GCT 12           /* candidate questions: 10 hashed contexts + 2 direct ones */
-#define GES 10           /* contexts for bit-by-bit coding */
+#define GCT 10           /* candidate questions: 8 hashed contexts + 2 direct ones */
+#define GES 8            /* contexts for bit-by-bit coding */
 #define NCAND 6
+#define RUN 16           /* pixels covered by the shortcut question */
+#define RMIN 100         /* match length from which a match model may use it */
+#define RCX (3 * 8 * 8 * 8)
 static inline uint32_t hh(uint32_t h, uint32_t v) { h = (h ^ v) * 0x9E3779B1u; return h ^ (h >> 15); }
 static inline Ctr *slot(Ctr *t, int bits, uint32_t h) {   /* hash table lookup; a failed check resets the slot */
     h *= 0x2545F491u; h ^= h >> 13;
     uint32_t ck = (h & 1023) << 6; h *= 0x9E3779B1u;
     Ctr *s = &t[h >> (32 - bits)];
-    if ((*s & 0xFFC0) != ck) *s = CTR0 | ck;
+    uint32_t v = *s; *s = (v & 0xFFC0) == ck ? v : CTR0 | ck;   /* no branch: it would be unpredictable */
     return s;
+}
+/* same for 4 bits in a row: their 15 counters share one 64-byte cache line */
+static inline Ctr *line(Ctr *t, int bits, uint32_t h, uint32_t *ck) {
+    h *= 0x2545F491u; h ^= h >> 13; *ck = (h & 1023) << 6; h *= 0x9E3779B1u;
+    Ctr *s = &t[(h >> (32 - bits)) & ~15u]; __builtin_prefetch(s, 1); return s;
 }
 static inline void ctr_in(const Ctr *s, int32_t *x) {     /* two mixer inputs per counter */
     int p = (int)(*s >> 16), n = *s & 63;
@@ -370,18 +442,43 @@ static int graphics(RC *c, int16_t *pl, int w, int h, int np) {
     while (hb < 24 && ((size_t)1 << hb) < n * 4) hb++;
     while (mb < 22 && ((size_t)1 << mb) < n) mb++;
     uint32_t *px = calloc(n, 4), *mt[2] = {calloc((size_t)1 << mb, 4), calloc((size_t)1 << mb, 4)};
-    Ctr *t = malloc(sizeof(Ctr) << hb), *eq = malloc(NCAND * 4096 * sizeof(Ctr)), *mc = malloc(4096 * sizeof(Ctr));
+    Ctr *t = NULL, *eq = malloc(NCAND * 4096 * sizeof(Ctr)), *mc = malloc(4096 * sizeof(Ctr));
     Mix mf, me; Apm ap[2] = {{0}}; memset(&mf, 0, sizeof mf); memset(&me, 0, sizeof me);
+    if (posix_memalign((void **)&t, 64, sizeof(Ctr) << hb)) t = NULL;
     if (!px || !t || !mt[0] || !mt[1] || !eq || !mc) goto done;
-    if (mix_init(&mf, GCT * 2 + 1, 3, s1, NCAND, 10, 65536 / 6) || mix_init(&me, GES * 2 + 1, 2, s2, 4, 10, 65536 / 5)) goto done;
+    if (mix_init(&mf, GCT * 2 + 4, 3, s1, NCAND, 10, 65536 / 6) || mix_init(&me, GES * 2 + 4, 2, s2, 4, 10, 65536 / 5)) goto done;
     if (apm_init(&ap[0], NCAND * 1024) || apm_init(&ap[1], 1024)) goto done;
     for (size_t i = 0; i < (size_t)1 << hb; i++) t[i] = CTR0;
     for (int i = 0; i < NCAND * 4096; i++) eq[i] = CTR0;
     for (int i = 0; i < 4096; i++) mc[i] = CTR0;
     if (c->enc) for (size_t i = 0; i < n; i++) for (int p = 0; p < np; p++) px[i] |= (uint32_t)(pl[(size_t)p * n + i] & 255) << (8 * p);
     size_t mp[2] = {0, 0}; int ml[2] = {0, 0};   /* match models: position and length */
-    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+    Ctr rc1[RCX]; int hist = 0; for (int i = 0; i < RCX; i++) rc1[i] = CTR0;
+    for (int y = 0; y < h; y++) for (int x = 0, ask = 1; x < w; x++) {
         size_t i = (size_t)y * w + x;
+        /* shortcut: where a long match is under way, or all around is one color, one question covers RUN pixels */
+        if (x >= ask && y && x + RUN < w) {
+            uint32_t f = px[i - 1]; const uint32_t *up = px + i - w; int flat = 1, m = 0;
+            for (int k = -1; k <= RUN; k++) flat &= up[k] == f;
+            for (int k = 1; k >= 0; k--) if (ml[k] >= RMIN && mp[k] + RUN < i) m = k + 1;
+            if (flat || m) {
+                const uint32_t *src = m ? px + mp[m - 1] + 1 : NULL; int l = m ? ml[m - 1] : 0, same = 1;
+                int lq = l < 32 ? 0 : l < 64 ? 1 : l < 128 ? 2 : l < 256 ? 3 : l < 512 ? 4 : l < 1024 ? 5 : l < 4096 ? 6 : 7, au = 1, af = 1;
+                if (m) for (int k = 0; k < RUN; k++) { au &= src[k] == up[k]; af &= src[k] == f; }
+                if (c->enc) for (int k = 0; k < RUN; k++) same &= px[i + k] == (m ? src[k] : f);
+                Ctr *s = &rc1[((((m * 8 + lq) * 2 + flat) * 2 + au) * 2 + af) * 8 + hist];
+                same = mbit(c, (int)(*s >> 16), same); ctr_upd(s, same, 60); hist = (hist * 2 + same) & 7;
+                if (same) {
+                    for (int k = 0; k < RUN; k++) px[i + k] = m ? src[k] : f;
+                    for (int k = 0; k < 2; k++) if (ml[k]) {
+                        int ok = 1; for (int q = 0; q < RUN; q++) ok &= px[mp[k] + 1 + q] == px[i + q];
+                        if (ok) { mp[k] += RUN; ml[k] = ml[k] + RUN > 65535 ? 65535 : ml[k] + RUN; } else ml[k] = 0;
+                    }
+                    x += RUN - 1; continue;
+                }
+                ask = x + RUN;
+            }
+        }
 #define G(dx, dy) gpx(px, x, y, w, dx, dy)
         uint32_t W = x ? px[i - 1] : G(0, -1), N = y ? px[i - w] : W, NW = G(-1, -1), NE = G(1, -1), WW = G(-2, 0), NN = G(0, -2);
         uint32_t NNE = G(1, -2), NEE = G(2, -1), NWW = G(-2, -1), NNW = G(-1, -2), WWW = G(-3, 0), NNN = G(0, -3);
@@ -401,7 +498,7 @@ static int graphics(RC *c, int16_t *pl, int w, int h, int np) {
             if (!dup) cand[nc++] = src[k];
         }
         int q0 = ml[0] > 15 ? 15 : ml[0], q1 = ml[1] > 15 ? 15 : ml[1];
-        uint32_t cx[GCT - 2] = {h11, h6, h4, h3, hh(hh(2, W), N), hh(hh(hh(3, W), WW), WWW), hh(hh(hh(4, N), NN), NE), 5, h20, hh(hh(7, N), NE)};
+        uint32_t cx[GCT - 2] = {h11, h3, hh(hh(2, W), N), hh(hh(hh(3, W), WW), WWW), hh(hh(hh(4, N), NN), NE), 5, h20, hh(hh(7, N), NE)};
         for (int k = 0; k < nc && !hit; k++) {
             uint32_t v = cand[k]; Ctr *s[GCT]; int conf = 0;
             int e = (v == W) | (v == N) << 1 | (v == NW) << 2 | (v == NE) << 3 | (v == WW) << 4 | (v == NN) << 5 | (v == NNE) << 6 | (v == NEE) << 7 | (v == NWW) << 8 | (v == NNW) << 9;
@@ -412,10 +509,10 @@ static int graphics(RC *c, int16_t *pl, int w, int h, int np) {
             for (int j = 0; j < GCT; j++) ctr_in(s[j], &mf.x[j * 2]);
             mf.x[GCT * 2] = 256;
             for (int j = 0; j < 4; j++) conf += (*s[j] & 63) > 1;
-            mf.sel[0] = k * 32 + conf * 2 + ((*s[8] & 63) > 1); mf.sel[1] = e; mf.sel[2] = k * 64 + mm * 16 + q0; mf.sel2 = k;
-            int pm = mix_p(&mf), p1 = apm_p(&ap[0], pm, k * 1024 + e), p2 = apm_p(&ap[1], pm, (int)(hh(h3, v) >> 22));
+            mf.sel[0] = k * 32 + conf * 2 + ((*s[6] & 63) > 1); mf.sel[1] = e; mf.sel[2] = k * 64 + mm * 16 + q0; mf.sel2 = k;
+            int pm = mix_p(&mf, GCT * 2 + 4, 3), p1 = apm_p(&ap[0], pm, k * 1024 + e), p2 = apm_p(&ap[1], pm, (int)(hh(h3, v) >> 22));
             hit = mbit(c, (pm * 2 + p1 + p2 + 2) >> 2, v == cur);
-            mix_upd(&mf, hit); apm_upd(&ap[0], hit); apm_upd(&ap[1], hit);
+            mix_upd(&mf, hit, GCT * 2 + 4, 3); apm_upd(&ap[0], hit); apm_upd(&ap[1], hit);
             for (int j = 0; j < GCT; j++) ctr_upd(s[j], hit, j < GCT - 2 ? 30 : 60);
             if (hit) cur = v;
         }
@@ -427,18 +524,22 @@ static int graphics(RC *c, int16_t *pl, int w, int h, int np) {
                 int med = pk[0], pc = p ? CH(got, p - 1) : 0;   /* dw, dn: neighbor plus this pixel's change in the previous channel */
                 int dw = p ? clampi(a + pc - CH(W, p - 1), 0, 255) : med, dn = p ? clampi(b + pc - CH(N, p - 1), 0, 255) : (a + b) >> 1;
                 uint32_t P = (uint32_t)p, ph = hh(P + 100, got);
-                uint32_t ex[GES] = {ph, hh(ph, W), hh(ph, N), hh(hh(ph, W), N), hh(P + 200, (uint32_t)med), hh(P + 300, (uint32_t)(dn * 256 + dw)),
+                uint32_t ex[GES] = {ph, hh(ph, W), hh(ph, N), hh(P + 300, (uint32_t)(dn * 256 + dw)),
                     hh(P + 400, (uint32_t)dw), hh(P + 500, (uint32_t)dn), hh(ph, h4), hh(P + 600, (uint32_t)(p > 1 ? CH(got, p - 2) * 256 + pc : med >> 2))};
-                int node = 1, val = CH(cur, p);
+                int node = 1, nib = 1, val = CH(cur, p); Ctr *ln[GES]; uint32_t lk[GES];
                 for (int b7 = 7; b7 >= 0; b7--) {
                     Ctr *s[GES]; int conf = 0;
-                    for (int j = 0; j < GES; j++) { s[j] = slot(t, hb, hh(ex[j] + (uint32_t)j * 99991, (uint32_t)node)); ctr_in(s[j], &me.x[j * 2]); }
+                    if ((b7 & 3) == 3) { nib = 1; for (int j = 0; j < GES; j++) ln[j] = line(t, hb, hh(ex[j] + (uint32_t)j * 99991, (uint32_t)node), &lk[j]); }
+                    for (int j = 0; j < GES; j++) {
+                        s[j] = ln[j] + nib; uint32_t v = *s[j]; *s[j] = (v & 0xFFC0) == lk[j] ? v : CTR0 | lk[j];
+                        ctr_in(s[j], &me.x[j * 2]);
+                    }
                     for (int j = 0; j < 4; j++) conf += (*s[j] & 63) > 1;
                     me.x[GES * 2] = 256; me.sel[0] = p * 256 + node; me.sel[1] = (p * 8 + b7) * 8 + conf; me.sel2 = p;
-                    int bt = mbit(c, mix_p(&me), val >> b7 & 1);
-                    mix_upd(&me, bt);
+                    int bt = mbit(c, mix_p(&me, GES * 2 + 4, 2), val >> b7 & 1);
+                    mix_upd(&me, bt, GES * 2 + 4, 2);
                     for (int j = 0; j < GES; j++) ctr_upd(s[j], bt, 30);
-                    node = node * 2 + bt;
+                    node = node * 2 + bt; nib = nib * 2 + bt;
                 }
                 got |= (uint32_t)(node & 255) << (8 * p);
 #undef CH

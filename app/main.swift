@@ -28,6 +28,7 @@ final class ImageWindowController: NSWindowController, NSWindowDelegate {
     private var source: CGImage!            // pixels shown as "original"
     private var sqiInfo: SquishInfo?        // set when the file is a .sqi
     private var sqiBytes = 0
+    private var loading = false             // source is only the preview: the full image is being decoded
     private let scroll = NSScrollView()
     private let imageView = NSImageView()
     // encoder controls (non-.sqi files only)
@@ -51,8 +52,10 @@ final class ImageWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         if isSqi {
             let data = try Data(contentsOf: url)
-            let (img, info) = try Squish.decode(data)
-            source = img; sqiInfo = info; sqiBytes = data.count
+            let info = try Squish.info(data)
+            sqiInfo = info; sqiBytes = data.count
+            if let small = Squish.preview(data) { source = small; loading = true; finishLoading(data) }   // show it while the rest decodes
+            else { source = try Squish.decode(data).0 }
         } else {
             source = try Squish.loadImage(url)
         }
@@ -103,23 +106,39 @@ final class ImageWindowController: NSWindowController, NSWindowDelegate {
         window?.contentView = root
     }
 
+    private func finishLoading(_ data: Data) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try Squish.decode(data).0 }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let img): self.source = img; self.loading = false; self.show(img); self.updateTitle()
+                case .failure(let e): if let w = self.window { NSAlert(error: e).beginSheetModal(for: w) { _ in self.close() } }
+                }
+            }
+        }
+    }
+
+    /// Size in pixels of the full image, also while only its preview is shown.
+    private var fullSize: NSSize { NSSize(width: sqiInfo?.width ?? source.width, height: sqiInfo?.height ?? source.height) }
+
     private func show(_ img: CGImage) {
-        imageView.image = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
-        imageView.frame = NSRect(x: 0, y: 0, width: img.width, height: img.height)
+        imageView.image = NSImage(cgImage: img, size: fullSize)
+        imageView.frame = NSRect(origin: .zero, size: fullSize)
     }
 
     private func sizeWindowToImage() {
         guard let window, let screen = window.screen ?? NSScreen.main else { return }
         let vis = screen.visibleFrame, extra: CGFloat = isSqi ? 0 : 44
-        let w = min(CGFloat(source.width), vis.width * 0.85), h = min(CGFloat(source.height), vis.height * 0.85 - extra)
-        let s = min(w / CGFloat(source.width), h / CGFloat(source.height), 1)
-        window.setContentSize(NSSize(width: max(560, CGFloat(source.width) * s), height: max(300, CGFloat(source.height) * s + extra)))
+        let full = fullSize, w = min(full.width, vis.width * 0.85), h = min(full.height, vis.height * 0.85 - extra)
+        let s = min(w / full.width, h / full.height, 1)
+        window.setContentSize(NSSize(width: max(560, full.width * s), height: max(300, full.height * s + extra)))
         window.center()
         DispatchQueue.main.async { self.zoomToFit(nil) }
     }
 
     private func updateTitle() {
-        let dims = "\(source.width)×\(source.height)"
+        let dims = "\(Int(fullSize.width))×\(Int(fullSize.height))" + (loading ? " · loading full image…" : "")
         if let i = sqiInfo {
             let bpp = Double(sqiBytes * 8) / Double(i.width * i.height)
             window?.title = "\(url.lastPathComponent) — \(dims) · \(i.summary) · \(i.format) · \(formatBytes(sqiBytes)) · \(String(format: "%.2f", bpp)) bpp"
@@ -194,7 +213,7 @@ final class ImageWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func exportPNG(_ sender: Any?) {
-        guard let window else { return }
+        guard let window, !loading else { return NSSound.beep() }
         let img = (!isSqi && showResultBox.state == .on) ? (encoded?.preview ?? source!) : source!
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]

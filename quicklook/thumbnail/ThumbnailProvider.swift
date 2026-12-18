@@ -7,12 +7,17 @@ import QuickLookThumbnailing
 final class ThumbnailProvider: QLThumbnailProvider {
     override func provideThumbnail(for request: QLFileThumbnailRequest, _ handler: @escaping (QLThumbnailReply?, Error?) -> Void) {
         do {
-            // ponytail: full decode even for small thumbnails; a DC-only low-res decode is the upgrade if slow
-            let (image, _) = try Squish.decode(try Data(contentsOf: request.fileURL), quickLook: true)
+            let data = try Data(contentsOf: request.fileURL), info = try Squish.info(data)
             let max = request.maximumSize
-            let s = min(max.width / CGFloat(image.width), max.height / CGFloat(image.height), 1)
-            let size = CGSize(width: Swift.max(1, (CGFloat(image.width) * s).rounded()),
-                              height: Swift.max(1, (CGFloat(image.height) * s).rounded()))
+            // large lossless photos carry a small preview: use it unless it would be enlarged more than 1.5x, or if the
+            // image is over the limit. Slightly soft at once beats sharp after several seconds.
+            let image: CGImage
+            if let p = Squish.preview(data), Swift.max(max.width, max.height) * request.scale <= 1.5 * CGFloat(Swift.max(p.width, p.height))
+                || info.width * info.height > Squish.quickLookMaxPixelsV4 { image = p }
+            else { image = try Squish.decode(data, quickLook: true).0 }
+            let s = min(max.width / CGFloat(info.width), max.height / CGFloat(info.height), 1)
+            let size = CGSize(width: Swift.max(1, (CGFloat(info.width) * s).rounded()),
+                              height: Swift.max(1, (CGFloat(info.height) * s).rounded()))
             handler(QLThumbnailReply(contextSize: size) { ctx -> Bool in
                 ctx.interpolationQuality = .high
                 // bitmap context may be 2x (Retina): fill its real pixel bounds, not the point size
