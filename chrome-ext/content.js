@@ -47,7 +47,8 @@
   // ---- CSS: url(x.sqi) anywhere in stylesheets (background-image, content, list-style, mask, image-set...)
   // and in style="" attributes is replaced by the decoded image as a PNG data URL.
   const SQI_URL = /url\(\s*(['"]?)([^'")]*?\.sqi(?:[?#][^'")]*)?)\1\s*\)/gi
-  const mentionsSqi = (css) => /\.sqi/i.test(css)
+  // a real url(...sqi), not just ".sqi": class names like .sQi3x would make us parse, and get blamed for, other sites' CSS
+  const mentionsSqi = (css) => css.search(SQI_URL) >= 0
   const decoded = new Map()   // absolute .sqi URL -> Promise<data URL | null>, shared by all rules
 
   const decode = (url) => {
@@ -77,6 +78,9 @@
   async function processSheet(sheet) {
     if (seen.has(sheet)) return
     seen.add(sheet)
+    // Nothing to do in <style> text without .sqi. Empty text means a script added the rules with insertRule().
+    const text = sheet.ownerNode?.nodeName === 'STYLE' ? sheet.ownerNode.textContent : ''
+    if (text.trim() && !mentionsSqi(text) && !/@import/i.test(text)) return
     const base = sheet.href || document.baseURI
     let rules = null
     try { rules = sheet.cssRules } catch {}   // throws for cross-origin sheets
