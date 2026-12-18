@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleIdentifier</key><string>local.squish.viewer.preview</string>
+	<key>CFBundleIdentifier</key><string>io.github.gregx73.squish.viewer.preview</string>
 	<key>CFBundleName</key><string>SquishPreview</string>
 	<key>CFBundleDisplayName</key><string>SquishPreview</string>
 	<key>CFBundleExecutable</key><string>SquishPreview</string>
@@ -16,7 +16,7 @@
 		<key>NSExtensionPrincipalClass</key><string>PreviewProvider</string>
 		<key>NSExtensionAttributes</key>
 		<dict>
-			<key>QLSupportedContentTypes</key><array><string>local.squish.sqi</string></array>
+			<key>QLSupportedContentTypes</key><array><string>io.github.gregx73.squish.sqi</string></array>
 			<key>QLIsDataBasedPreview</key><true/>
 			<key>QLSupportsSearchableItems</key><false/>
 		</dict>

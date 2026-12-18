@@ -11,7 +11,7 @@ Shows `.sqi` images in Chrome, Brave, Edge and other Chromium browsers. The deco
 
 ## Install (unpacked)
 
-1. Build the generated files once: `./build.sh` (needs podman for the WebAssembly decoder; `CONTAINER=docker ./build.sh` also works).
+1. Nothing to build: `sqi.wasm` and `icons/` are committed prebuilt. Run `./build.sh` only after changing the codec or the icons (needs podman for the WebAssembly decoder; `CONTAINER=docker ./build.sh` also works).
 2. Open `chrome://extensions` (Brave: `brave://extensions`) and turn on **Developer mode**.
 3. Click **Load unpacked** and pick this `chrome-ext` folder.
 4. Optional, for local files: open the extension's **Details** and turn on **Allow access to file URLs**.

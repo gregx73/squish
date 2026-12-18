@@ -2,7 +2,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-let sqiType = UTType(exportedAs: "local.squish.sqi", conformingTo: .image)
+let sqiType = UTType(exportedAs: "io.github.gregx73.squish.sqi", conformingTo: .image)
 
 func formatBytes(_ n: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) }
 

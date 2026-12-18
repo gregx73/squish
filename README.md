@@ -1,4 +1,4 @@
-# Squish (`.sqi`)
+# Squish image format (`.sqi`)
 
 An image format with two modes, plus an encoder, a decoder, a desktop viewer, a web playground and a browser extension.
 
@@ -37,7 +37,7 @@ The whole codec is written in C (`sqi.h`). The Python CLI, the web app, the macO
 Notes:
 - The build is signed ad hoc, which is enough to run it on your own Mac. If macOS ever ignores the extensions, sign in to Xcode with an Apple ID and rebuild with `SIGN_ID="Apple Development" ./build-mac.sh`.
 - Finder caches thumbnails. If an icon looks stale, run `qlmanage -r cache` or relaunch Finder.
-- The file type is declared as `local.squish.sqi`.
+- The file type is declared as `io.github.gregx73.squish.sqi`.
 - The icons are drawn in code by `icons/make-icons.swift`, and `build-mac.sh` regenerates them on every build. The app icon is a photo squeezed between [ ] brackets, with arrows pushing in from both sides. `.sqi` files get a page icon with the same motif and an "SQI" label. Finder caches icons, so if an old icon lingers, run `killall Finder`.
 
 ## Web playground
@@ -58,7 +58,7 @@ The log is written to `squish-web.log`. For development, `cd web && npm run dev`
 
 ## Browser extension
 
-`chrome-ext/` is an extension for Chrome, Brave, Edge and other Chromium browsers. It shows `.sqi` images inside web pages, both in `<img>` and in CSS (`background-image: url(x.sqi)` and other `url()` uses), and opens `.sqi` links and local files in a viewer. Build it with `chrome-ext/build.sh` and load it unpacked: see [chrome-ext/README.md](chrome-ext/README.md). Safari is not supported.
+`chrome-ext/` is an extension for Chrome, Brave, Edge and other Chromium browsers. It shows `.sqi` images inside web pages, both in `<img>` and in CSS (`background-image: url(x.sqi)` and other `url()` uses), and opens `.sqi` links and local files in a viewer. The decoder `chrome-ext/sqi.wasm` is committed prebuilt; `chrome-ext/build.sh` rebuilds it from the C sources. Load the extension unpacked: see [chrome-ext/README.md](chrome-ext/README.md). Safari is not supported.
 
 ## Command line
 
@@ -170,3 +170,11 @@ All integers are big-endian. Older `SQI1` files still open if they are lossless 
 - Only 8×8 blocks and no intra prediction, so at low bitrates WebP, HEIC, JPEG XL and AVIF still give better quality for the same size (see `bench_codecs.py`).
 - Speed on a 24 MP photo: lossy decoding takes about 0.5 s and lossless decoding about 3 s. Lossy encoding takes about 3 s, because it also tries lossless.
 - The web API listens only on localhost and is meant for local experiments.
+
+## Contributing
+
+Issues and pull requests welcome.
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
