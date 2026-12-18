@@ -40,8 +40,16 @@ async function toPngDataUrl(url) {
   return { dataUrl: `data:image/png;base64,${btoa(s)}`, width: img.width, height: img.height }
 }
 
+// content.js cannot read the rules of cross-origin stylesheets: it asks for their text to find .sqi URLs.
+async function fetchText(url) {
+  const res = await fetch(url, { credentials: 'include' })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return { text: await res.text() }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-  if (msg?.type !== 'sqi-decode') return
-  toPngDataUrl(msg.url).then(reply, (e) => reply({ error: String(e.message || e) }))
+  const job = msg?.type === 'sqi-decode' ? toPngDataUrl : msg?.type === 'sqi-fetch-text' ? fetchText : null
+  if (!job) return
+  job(msg.url).then(reply, (e) => reply({ error: String(e.message || e) }))
   return true   // reply asynchronously
 })

@@ -44,16 +44,105 @@
     img.src = res.dataUrl
   }
 
+  // ---- CSS: url(x.sqi) anywhere in stylesheets (background-image, content, list-style, mask, image-set...)
+  // and in style="" attributes is replaced by the decoded image as a PNG data URL.
+  const SQI_URL = /url\(\s*(['"]?)([^'")]*?\.sqi(?:[?#][^'")]*)?)\1\s*\)/gi
+  const mentionsSqi = (css) => /\.sqi/i.test(css)
+  const decoded = new Map()   // absolute .sqi URL -> Promise<data URL | null>, shared by all rules
+
+  const decode = (url) => {
+    if (!decoded.has(url)) {
+      decoded.set(url, chrome.runtime.sendMessage({ type: 'sqi-decode', url }).then((res) => {
+        if (res && !res.error) return res.dataUrl
+        console.warn('[Squish] could not decode', url, res?.error)
+        return null
+      }))
+    }
+    return decoded.get(url)
+  }
+
+  // CSS text with every url(...sqi) swapped for its decoded image; relative URLs resolve against base.
+  async function rewrite(css, base) {
+    const urls = [...css.matchAll(SQI_URL)].map((m) => { try { return new URL(m[2], base).href } catch { return null } })
+    if (!urls.length) return css
+    const data = await Promise.all(urls.map((u) => u && decode(u)))
+    let i = 0
+    return css.replace(SQI_URL, (m) => { const d = data[i++]; return d ? `url("${d}")` : m })
+  }
+
+  // Rules copied from stylesheets we cannot edit (cross-origin): added after all page styles.
+  const copies = new CSSStyleSheet()
+  const seen = new WeakSet([copies])   // a changed <style> or a reloaded <link> gets a new sheet object
+
+  async function processSheet(sheet) {
+    if (seen.has(sheet)) return
+    seen.add(sheet)
+    const base = sheet.href || document.baseURI
+    let rules = null
+    try { rules = sheet.cssRules } catch {}   // throws for cross-origin sheets
+    if (rules) {
+      await Promise.all([...rules].map(async (rule) => {
+        if (rule.styleSheet) return processSheet(rule.styleSheet)   // @import
+        if (!mentionsSqi(rule.cssText)) return
+        const css = await rewrite(rule.cssText, base)
+        const i = [...sheet.cssRules].indexOf(rule)   // the sheet may have changed while decoding
+        if (css === rule.cssText || i < 0) return
+        try { sheet.insertRule(css, i); sheet.deleteRule(i + 1) } catch (e) { console.warn('[Squish] could not rewrite rule', e) }
+      }))
+      return
+    }
+    // Cross-origin: read the text through background.js, then copy only the rules that use .sqi.
+    // ponytail: copies win over same-specificity page rules that come later; @import inside such sheets is skipped.
+    const res = sheet.href && await chrome.runtime.sendMessage({ type: 'sqi-fetch-text', url: sheet.href })
+    if (!res || res.error || !mentionsSqi(res.text)) return
+    const parsed = new CSSStyleSheet()
+    parsed.replaceSync(res.text)
+    const media = sheet.media.mediaText
+    for (const rule of parsed.cssRules) {
+      if (!mentionsSqi(rule.cssText)) continue
+      const css = await rewrite(rule.cssText, sheet.href)
+      try { copies.insertRule(media ? `@media ${media} { ${css} }` : css, copies.cssRules.length) } catch {}
+    }
+    if (!document.adoptedStyleSheets.includes(copies)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, copies]
+  }
+
+  const scanSheets = () => [...document.styleSheets, ...document.adoptedStyleSheets].forEach(processSheet)
+
+  async function processStyleAttr(el) {
+    const css = el.getAttribute('style')
+    if (!css || !mentionsSqi(css)) return
+    const out = await rewrite(css, document.baseURI)
+    // style.cssText (CSSOM) is allowed by CSP even where setAttribute('style') is not
+    if (out !== css && el.getAttribute('style') === css) el.style.cssText = out
+  }
+
+  const isSheetNode = (n) => n.nodeName === 'STYLE' || n.nodeName === 'LINK'
+
   const scan = (root) => {
     if (root.tagName === 'IMG') swap(root)
     root.querySelectorAll?.('img').forEach(swap)
+    if (root.nodeType === 1) processStyleAttr(root)
+    root.querySelectorAll?.('[style*=".sqi" i]').forEach(processStyleAttr)
   }
 
   scan(document)
+  scanSheets()
+  document.addEventListener('load', (e) => e.target.nodeName === 'LINK' && scanSheets(), true)   // <link> sheets arrive later
   new MutationObserver((records) => {
+    let sheets = false
     for (const r of records) {
-      if (r.type === 'attributes') swap(r.target)
-      else r.addedNodes.forEach((n) => n.nodeType === 1 && scan(n))
+      if (r.type === 'attributes') {
+        if (r.attributeName === 'style') processStyleAttr(r.target)
+        else swap(r.target)
+        continue
+      }
+      if (isSheetNode(r.target)) sheets = true   // <style> text changed
+      r.addedNodes.forEach((n) => {
+        if (n.nodeType !== 1) return
+        if (isSheetNode(n) || n.querySelector('style, link')) sheets = true
+        scan(n)
+      })
     }
-  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset'] })
+    if (sheets) scanSheets()
+  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'style'] })
 })()

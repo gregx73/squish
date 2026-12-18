@@ -9,7 +9,7 @@ const kb = (n) => (n < 1e6 ? `${(n / 1e3).toFixed(1)} KB` : `${(n / 1e6).toFixed
 function fail(msg) {
   $('error').textContent = msg
   $('error').hidden = false
-  $('drop').hidden = canvas.hidden = $('save').hidden = $('zoom').hidden = true
+  $('drop').hidden = canvas.hidden = $('save').hidden = $('zoom').hidden = $('bgctl').hidden = true
 }
 
 async function show(bytes, name) {
@@ -33,7 +33,7 @@ async function show(bytes, name) {
       `decoded in ${ms.toFixed(0)} ms`,
     ].join('  ·  ')
     $('error').hidden = $('drop').hidden = true
-    canvas.hidden = $('save').hidden = $('zoom').hidden = false
+    canvas.hidden = $('save').hidden = $('zoom').hidden = $('bgctl').hidden = false
     $('zoom').textContent = 'Actual size'
   } catch (e) {
     fail(`Could not open ${name}: ${e.message}`)
@@ -78,6 +78,21 @@ function toggleZoom() {
   canvas.classList.toggle('fit')
   $('zoom').textContent = canvas.classList.contains('fit') ? 'Actual size' : 'Fit to window'
 }
+
+// What shows through transparent pixels: the CSS checkerboard, or a color. Remembered between visits.
+function applyBackground() {
+  const choice = $('bg').value, custom = choice === 'custom'
+  $('bgcolor').hidden = !custom
+  canvas.style.background = choice === 'checker' ? '' : custom ? $('bgcolor').value : choice
+  localStorage.setItem('background', choice)
+  localStorage.setItem('backgroundColor', $('bgcolor').value)
+}
+$('bg').value = localStorage.getItem('background') || 'checker'
+$('bgcolor').value = localStorage.getItem('backgroundColor') || $('bgcolor').value
+if (!$('bg').value) $('bg').value = 'checker'   // stored value no longer offered
+applyBackground()
+$('bg').addEventListener('change', applyBackground)
+$('bgcolor').addEventListener('input', applyBackground)
 
 canvas.addEventListener('click', toggleZoom)
 $('zoom').addEventListener('click', toggleZoom)

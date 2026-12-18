@@ -58,7 +58,7 @@ The log is written to `squish-web.log`. For development, `cd web && npm run dev`
 
 ## Browser extension
 
-`chrome-ext/` is an extension for Chrome, Brave, Edge and other Chromium browsers. It shows `.sqi` images inside web pages and opens `.sqi` links and local files in a viewer. Build it with `chrome-ext/build.sh` and load it unpacked: see [chrome-ext/README.md](chrome-ext/README.md). Safari is not supported.
+`chrome-ext/` is an extension for Chrome, Brave, Edge and other Chromium browsers. It shows `.sqi` images inside web pages, both in `<img>` and in CSS (`background-image: url(x.sqi)` and other `url()` uses), and opens `.sqi` links and local files in a viewer. Build it with `chrome-ext/build.sh` and load it unpacked: see [chrome-ext/README.md](chrome-ext/README.md). Safari is not supported.
 
 ## Command line
 
@@ -156,7 +156,7 @@ All integers are big-endian. Older `SQI1` files still open if they are lossless 
 | `spotlight/` | Spotlight importer (C `.mdimporter`): dimensions and metadata for Finder and search |
 | `icons/` | `make-icons.swift`: draws the app and document icons, which become `.icns` files at build time |
 | `build-mac.sh` / `uninstall-mac.sh` | build, sign, install and register the macOS app |
-| `chrome-ext/` | Chrome / Brave extension: shows `.sqi` images in web pages and opens `.sqi` links in a viewer (decoder compiled to WebAssembly). See its README |
+| `chrome-ext/` | Chrome / Brave extension: shows `.sqi` images in web pages (`<img>` and CSS) and opens `.sqi` links in a viewer (decoder compiled to WebAssembly). See its README |
 | `server.py` | local HTTP API for the web app (standard library only, port 1674) |
 | `web/` | React + Vite playground (port 1673) |
 | `start.sh` / `stop.sh` | start and stop the web playground in the background |
