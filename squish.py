@@ -25,7 +25,7 @@ MODES = {1: "L", 2: "LA", 3: "RGB", 4: "RGBA"}
 # ---------------------------------------------------------------- C codec (sqi.h)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-_SRCS = [os.path.join(_HERE, f) for f in ("sqi_codec.c", "sqi_coder.c", "sqi.h")]
+_SRCS = [os.path.join(_HERE, f) for f in ("sqi_codec.c", "sqi_coder.c", "sqi_mix.c", "sqi.h")]
 _LIB = os.path.join(_HERE, "_sqi_coder" + (".dylib" if sys.platform == "darwin" else ".so"))
 
 
@@ -59,7 +59,7 @@ def read_header(data):
 
 
 def format_version(data):
-    """Format version, the digit in the magic (2 for \"SQI2\"). Valid once read_header accepted the file."""
+    """Format version, the digit in the magic (3 for \"SQI3\"). Valid once read_header accepted the file."""
     return data[3] - ord("0")
 
 

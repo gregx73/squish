@@ -6,7 +6,7 @@ import QuickLookUI
 @objc(PreviewProvider)
 final class PreviewProvider: QLPreviewProvider, QLPreviewingController {
     func providePreview(for request: QLFilePreviewRequest) async throws -> QLPreviewReply {
-        let (image, _) = try Squish.decode(try Data(contentsOf: request.fileURL), maxPixels: Squish.quickLookMaxPixels)
+        let (image, _) = try Squish.decode(try Data(contentsOf: request.fileURL), quickLook: true)
         // cap the drawing surface; Quick Look scales the bitmap to the window anyway
         let scale = min(1, 4096 / CGFloat(max(image.width, image.height)))
         let size = CGSize(width: (CGFloat(image.width) * scale).rounded(), height: (CGFloat(image.height) * scale).rounded())

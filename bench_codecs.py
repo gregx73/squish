@@ -9,6 +9,10 @@ and SSIMULACRA2. The table is BD-rate of SQI against each codec: average % file-
 quality, over the quality range both cover, averaged over images. Negative = SQI is smaller.
 Other codecs' results are cached (--cache); SQI is always re-run, so the table tracks codec changes.
 HEIC uses macOS `sips`, so it is skipped elsewhere.
+
+With --lossless it instead compares bit-exact file sizes against PNG, WebP and JPEG XL, per image folder
+(so photos/ and screenshots/ get their own rows). Only cjxl and djxl are needed, and every file is
+decoded and checked against the source. Add --times for encode/decode seconds, measured one at a time.
 """
 import argparse
 import ctypes
@@ -19,12 +23,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from multiprocessing import Pool
 
 import numpy as np
 from PIL import Image
 from scipy.interpolate import PchipInterpolator
 from scipy.ndimage import gaussian_filter
+
+import squish
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 QS = [20, 30, 40, 50, 60, 70, 80, 85, 90, 95]
@@ -91,20 +98,34 @@ def jxl(a, q, tmp):
     return os.path.getsize(dst), np.asarray(Image.open(back).convert("RGB"))
 
 
-def sqi(a, q, tmp):
+def sqi_lib():
     lib = ctypes.CDLL(SQI_LIB)
     P, Z = ctypes.c_void_p, ctypes.c_size_t
     lib.sqi_encode.argtypes = [P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(P), ctypes.POINTER(Z)]
     lib.sqi_decode.argtypes = [ctypes.c_char_p, Z, P]
     lib.sqi_free.argtypes = [P]
+    return lib
+
+
+def sqi_enc(a, q, lossless):
+    lib, P, Z = sqi_lib(), ctypes.c_void_p, ctypes.c_size_t
     a = np.ascontiguousarray(a)
     out, n = P(), Z()
-    assert lib.sqi_encode(a.ctypes.data_as(P), a.shape[1], a.shape[0], 3, q, 0, ctypes.byref(out), ctypes.byref(n)) == 0
+    assert lib.sqi_encode(a.ctypes.data_as(P), a.shape[1], a.shape[0], a.shape[2], q, lossless, ctypes.byref(out), ctypes.byref(n)) == 0
     data = ctypes.string_at(out, n.value)
     lib.sqi_free(out)
-    b = np.empty_like(a)
-    assert lib.sqi_decode(data, len(data), b.ctypes.data_as(P)) == 0
-    return len(data), b
+    return data
+
+
+def sqi_dec(data, shape):
+    b = np.empty(shape, np.uint8)
+    assert sqi_lib().sqi_decode(data, len(data), b.ctypes.data_as(ctypes.c_void_p)) == 0
+    return b
+
+
+def sqi(a, q, tmp):
+    data = sqi_enc(a, q, 0)
+    return len(data), sqi_dec(data, a.shape)
 
 
 CODECS = {
@@ -117,6 +138,86 @@ CODECS = {
     "HEIC": heic,
     "JPEG XL": jxl,
 }
+
+
+# ---------------------------------------------------------------- lossless: (a, tmp) -> (bytes, function that decodes)
+
+def pil_lossless(fmt, **kw):
+    def enc(a, tmp):
+        buf = io.BytesIO()
+        squish.to_pil(a).save(buf, fmt, **kw)
+        def dec():
+            im = Image.open(buf)
+            im.load()
+            return im
+        return buf.tell(), dec
+    return enc
+
+
+def jxl_lossless(effort):
+    def enc(a, tmp):
+        src, dst, back = (os.path.join(tmp, x) for x in ("s.png", "x.jxl", "b.png"))
+        squish.to_pil(a).save(src, compress_level=1)
+        tool("cjxl", src, dst, "-d", "0", "-e", str(effort), "--quiet")
+        def dec():
+            tool("djxl", dst, back, "--quiet")
+            return Image.open(back)
+        return os.path.getsize(dst), dec
+    return enc
+
+
+def sqi_lossless(a, tmp):
+    data = sqi_enc(a, 100, 1)
+    return len(data), lambda: sqi_dec(data, a.shape)
+
+
+LOSSLESS = {
+    "SQI": sqi_lossless,
+    "PNG": pil_lossless("PNG", optimize=True),
+    "WebP": pil_lossless("WEBP", lossless=True, quality=100, method=6, exact=True),
+    "JXL e7": jxl_lossless(7),
+    "JXL e9": jxl_lossless(9),
+}
+
+
+def run_lossless(task):  # one (image, codec) pair -> file size, encode s, decode s
+    path, name = task
+    a = np.atleast_3d(squish.load_image(path))
+    with tempfile.TemporaryDirectory() as tmp:
+        t0 = time.perf_counter()
+        n, dec = LOSSLESS[name](a, tmp)
+        t1 = time.perf_counter()
+        b = dec()
+        t2 = time.perf_counter()
+        if isinstance(b, Image.Image):  # decoders may widen gray or opaque images
+            b = np.atleast_3d(np.asarray(b.convert(squish.to_pil(a).mode)))
+    assert np.array_equal(a, b), f"{name} did not round-trip {path}"
+    return task, (n, t1 - t0, t2 - t1)
+
+
+def bench_lossless(images, times):
+    others = [c for c in LOSSLESS if c != "SQI"]
+    tasks = [(p, c) for p in images for c in LOSSLESS]
+    if times:
+        res = dict(map(run_lossless, tasks))
+    else:
+        with Pool(initializer=init, initargs=(TOOLS, SQI_LIB)) as pool:
+            res = dict(pool.imap_unordered(run_lossless, tasks, chunksize=1))
+    print("SQI lossless size vs each codec (negative = SQI smaller); folder rows are geometric means")
+    print(f"{'image':34}{'SQI bytes':>12}" + "".join(f"{c:>10}" for c in others))
+    groups = {}
+    for p in images:
+        groups.setdefault(os.path.basename(os.path.dirname(os.path.abspath(p))), []).append(p)
+    for g, ps in groups.items():
+        logs = np.array([[np.log(res[(p, "SQI")][0] / res[(p, c)][0]) for c in others] for p in ps])
+        rows = [(os.path.basename(p), res[(p, "SQI")][0], l) for p, l in zip(ps, logs)]
+        rows.append((f"== {g} ({len(ps)})", sum(r[1] for r in rows), logs.mean(axis=0)))
+        for name, size, l in rows:
+            print(f"{name[:33]:34}{size:12,}" + "".join(f"{np.expm1(x) * 100:+9.1f}%" for x in l))
+    if times:
+        print("Total seconds, encode / decode (JPEG XL includes starting its tools and reading/writing a PNG)")
+        for c in LOSSLESS:
+            print(f"{c:10}{sum(res[(p, c)][1] for p in images):9.2f} /{sum(res[(p, c)][2] for p in images):7.2f}")
 
 
 def run(task):  # one (image, codec) pair -> list of [bpp, *metrics]
@@ -172,6 +273,8 @@ def main():
     ap.add_argument("--codecs", default=",".join(CODECS), help="comma list")
     ap.add_argument("--save", help="write SQI points to this JSON")
     ap.add_argument("--vs", help="also compare against SQI points saved earlier with --save")
+    ap.add_argument("--lossless", action="store_true", help="compare lossless file sizes instead")
+    ap.add_argument("--times", action="store_true", help="with --lossless: also time every codec (slower, one at a time)")
     args = ap.parse_args()
     TOOLS = args.tools
     names = [c for c in args.codecs.split(",") if c in CODECS and (c != "HEIC" or sys.platform == "darwin")]
@@ -180,6 +283,9 @@ def main():
     SQI_LIB = os.path.join(tempfile.mkdtemp(), "sqi.dylib")
     subprocess.run(["cc", "-O2", "-shared", "-fPIC", *args.sqi_cflags.split(), "-o", SQI_LIB,
                     args.sqi_src, "-lm"], check=True)
+
+    if args.lossless:
+        return bench_lossless(args.images, args.times)
 
     cache = json.load(open(args.cache)) if os.path.exists(args.cache) else {}
     key = lambda p, c: f"{os.path.abspath(p)}|{os.path.getmtime(p)}|{c}|{QS}"

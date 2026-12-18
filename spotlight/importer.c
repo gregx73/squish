@@ -30,7 +30,7 @@ static Boolean GetMetadataForFile(void *self, CFMutableDictionaryRef attrs, CFSt
     CFDictionarySetValue(attrs, kMDItemBitsPerSample, nb);
     CFDictionarySetValue(attrs, kMDItemColorSpace, ch <= 2 ? CFSTR("Gray") : CFSTR("RGB"));
     CFDictionarySetValue(attrs, kMDItemHasAlphaChannel, (ch == 2 || ch == 4) ? kCFBooleanTrue : kCFBooleanFalse);
-    int version = head[3] - '0';   /* digit in the magic: 2 = "SQI2" */
+    int version = head[3] - '0';   /* digit in the magic: 3 = "SQI3" */
     CFStringRef desc = ll ? CFStringCreateWithFormat(NULL, NULL, CFSTR("Squish image (format v%d), lossless"), version)
                           : CFStringCreateWithFormat(NULL, NULL, CFSTR("Squish image (format v%d), lossy q%d"), version, q);
     CFStringRef ver = CFStringCreateWithFormat(NULL, NULL, CFSTR("%d"), version);

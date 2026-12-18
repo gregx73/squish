@@ -1,10 +1,10 @@
 # SQI compared with other image formats
 
-Squish (`.sqi`) is an image format with two modes. **Lossless** mode keeps every pixel exactly, and its files came out 30–50% smaller than optimized PNG in testing. **Lossy** mode uses an 8×8 DCT like JPEG, but adds a tuned quantizer, a CABAC-style compression stage and a deblocking filter. At equal quality, SQI files are about a third smaller than JPEG and about the same size as WebP, HEIC and JPEG XL. Only AVIF is clearly smaller. The weak point is support: only this project's own tools can open SQI files, plus Chromium browsers that have the Squish extension installed.
+Squish (`.sqi`) is an image format with two modes. **Lossless** mode keeps every pixel exactly, and on average its files came out smaller than PNG, WebP and JPEG XL in testing, but they are much slower to decode. **Lossy** mode uses an 8×8 DCT like JPEG, but adds a tuned quantizer, a CABAC-style compression stage and a deblocking filter. At equal quality, SQI files are about a third smaller than JPEG and about the same size as WebP, HEIC and JPEG XL. Only AVIF is clearly smaller. The weak point is support: only this project's own tools can open SQI files, plus Chromium browsers that have the Squish extension installed.
 
 | Format | Lossless | Lossy | Alpha | SQI size vs this format, lossy (PSNR / SSIMULACRA2) | Where it opens |
 |---|---|---|---|---|---|
-| **SQI** | ✓ (30–50% smaller than PNG) | ✓ | ✓ (always lossless) | — | Squish tools only (CLI, macOS app, Quick Look, web playground, Chromium extension) |
+| **SQI** | ✓ (smallest in our tests, slow) | ✓ | ✓ (always lossless) | — | Squish tools only (CLI, macOS app, Quick Look, web playground, Chromium extension) |
 | PNG | ✓ | ✗ | ✓ | n/a (lossless only) | Everywhere |
 | JPEG | ✗ | ✓ | ✗ | −35% / −31% | Everywhere |
 | WebP | ✓ | ✓ | ✓ | +4% / −8% | All browsers |
@@ -14,4 +14,15 @@ Squish (`.sqi`) is an image format with two modes. **Lossless** mode keeps every
 
 *A negative number means the SQI file is smaller at equal quality. The figures are BD-rates from `bench_codecs.py`, run on the Kodak set plus two larger images. See the README's Benchmarks section for all metrics.*
 
-In short: SQI clearly beats PNG and JPEG, matches the modern formats, and loses only to AVIF. It is not a format to publish on the web: browsers can't open it unless each visitor has installed the extension.
+Lossless file size, average over images not used for tuning (negative = SQI smaller), from `bench_codecs.py --lossless`:
+
+| SQI vs | 12 photos | 8 screenshots |
+|---|---|---|
+| PNG (optimized) | −43% | −79% |
+| WebP (method 6) | −17% | −35% |
+| JPEG XL (effort 7) | −7% | −56% |
+| JPEG XL (effort 9) | −5% | −54% |
+
+SQI was not smaller every time: one screenshot was 0.5% smaller as JPEG XL at effort 9. HEIC and AVIF were not tested for lossless. SQI is also slow: an 8.6 MP photo takes 6.5 s to decode, against about 0.6 s for JPEG XL and 0.14 s for WebP.
+
+In short: for lossless, SQI made the smallest files in these tests, at the cost of slow decoding. For lossy, it clearly beats JPEG, roughly matches WebP, HEIC and JPEG XL, and loses to AVIF. It is not a format to publish on the web: browsers can't open it unless each visitor has installed the extension.

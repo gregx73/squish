@@ -1,4 +1,4 @@
-/* Squish (.sqi) image codec — public C API. Build: compile sqi_codec.c (it includes sqi_coder.c). */
+/* Squish (.sqi) image codec — public C API. Build: compile sqi_codec.c (it includes sqi_coder.c and sqi_mix.c). */
 #ifndef SQI_H
 #define SQI_H
 #include <stddef.h>
@@ -9,7 +9,7 @@
 #define SQI_ENOMEM -2
 #define SQI_EARG -3
 
-/* Read the header. lossless: 1/0. quality: 1..100 for lossy (0/1 = color-transform flag for lossless). */
+/* Read the header. lossless: 1/0. quality: 1..100 for lossy (lossless: color-transform flag or SQI3 model, see README). */
 int sqi_info(const uint8_t *file, size_t n, int *w, int *h, int *channels, int *lossless, int *quality);
 
 /* Decode into out (w*h*channels bytes, interleaved: L, LA, RGB or RGBA as stored). */

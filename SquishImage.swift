@@ -5,7 +5,7 @@ import Foundation
 import ImageIO
 
 struct SquishInfo {
-    let version: Int, width: Int, height: Int, channels: Int, lossless: Bool, quality: Int   // version: digit in the magic, 2 = "SQI2"
+    let version: Int, width: Int, height: Int, channels: Int, lossless: Bool, quality: Int   // version: digit in the magic, 3 = "SQI3"
     var summary: String { lossless ? "lossless" : "lossy q\(quality)" }
     var format: String { "format v\(version)" }
 }
@@ -34,10 +34,12 @@ enum Squish {
     /// Decode .sqi bytes to a CGImage (sRGB, or gray for 1-channel files).
     /// Quick Look decodes files without a click (Finder thumbnails), so it refuses headers claiming more pixels than this:
     /// a few bytes can claim a huge image (decompression bomb). Opening a file in the app has no extra limit.
-    static let quickLookMaxPixels = 50_000_000
+    /// Lossless SQI3 files decode several times slower, so they get a lower limit.
+    static let quickLookMaxPixels = 50_000_000, quickLookMaxPixelsV3 = 12_500_000
 
-    static func decode(_ data: Data, maxPixels: Int = .max) throws -> (CGImage, SquishInfo) {
+    static func decode(_ data: Data, quickLook: Bool = false) throws -> (CGImage, SquishInfo) {
         let info = try info(data)
+        let maxPixels = !quickLook ? Int.max : info.version >= 3 ? quickLookMaxPixelsV3 : quickLookMaxPixels
         guard info.width * info.height <= maxPixels else { throw SquishError.tooLarge(info.width, info.height) }
         var px = [UInt8](repeating: 0, count: info.width * info.height * info.channels)
         let r = data.withUnsafeBytes { src in

@@ -2,7 +2,7 @@
 
 An image format with two modes, plus an encoder, a decoder, a desktop viewer, a web playground and a browser extension.
 
-- **Lossless**: every pixel is kept exactly. Files came out 30–50% smaller than optimized PNG in testing.
+- **Lossless**: every pixel is kept exactly. In testing, files were about 40% smaller than optimized PNG on photos and about 80% smaller on screenshots, and on average smaller than lossless WebP and JPEG XL. The price is speed: decoding is much slower than in those formats (see [Benchmarks](#benchmarks)).
 - **Lossy**: an 8×8 DCT like JPEG, but with a tuned quantizer, a deblocking filter and a much stronger compression stage. At equal quality, files are about 30–35% smaller than JPEG and roughly on par with WebP, HEIC and JPEG XL. AVIF is still 12–50% smaller.
 
 The whole codec is written in C (`sqi.h`). The Python CLI, the web app, the macOS app, the Quick Look extensions and the browser extension (compiled to WebAssembly) all use that same code.
@@ -31,7 +31,7 @@ The whole codec is written in C (`sqi.h`). The Python CLI, the web app, the macO
   - The bar at the bottom has a quality slider, a lossless checkbox, and a live readout of size and bits per pixel.
   - Tick **Show Squish result** to see the compressed version.
   - **Save as .sqi…** (⌘S) saves the file.
-- **Spacebar Quick Look** previews `.sqi` files in Finder, and Finder icons show **thumbnails**. Both are app extensions built from `quicklook/` and embedded in the app. They skip images over 50 megapixels, because Finder decodes files without a click and a tiny file can claim a huge image; open those in Squish Viewer.
+- **Spacebar Quick Look** previews `.sqi` files in Finder, and Finder icons show **thumbnails**. Both are app extensions built from `quicklook/` and embedded in the app. They skip images over 50 megapixels (12.5 for lossless `SQI3` files, which decode more slowly), because Finder decodes files without a click and a tiny file can claim a huge image; open those in Squish Viewer.
 - **Dimensions in Finder:** a Spotlight importer (`spotlight/`) reads the `.sqi` header and reports the width × height, alpha and mode. Finder then shows "6000 × 4000" under the file name, as it does for other images (turn on *View › Show View Options › Show item info*), and Get Info shows the same details. The build re-indexes existing `.sqi` files.
 
 Notes:
@@ -88,13 +88,26 @@ restored = squish.decode(data)                   # uint8 array HxWxC
 
 ## Benchmarks
 
-Lossless, against optimized PNG:
+Lossless, average file size of SQI against other formats (negative = SQI smaller). From `bench_codecs.py --lossless`, which also checks that every file decodes exactly:
 
-| Image | PNG (optimized) | SQI lossless |
-|---|---|---|
-| Photo 6000×4000 | 32.7 MB | 20.0 MB (61%) |
-| Illustration 2818×1702, RGBA | 48 KB | 28 KB (59%) |
-| Screenshot 1868×159 | 42 KB | 20 KB (48%) |
+| Images | PNG (optimized) | WebP (method 6) | JPEG XL (effort 7) | JPEG XL (effort 9) |
+|---|---|---|---|---|
+| 12 photos, not used for tuning | −43% | −17% | −7% | −5% |
+| 8 screenshots, not used for tuning | −79% | −35% | −56% | −54% |
+| 12 photos, used for tuning | −39% | −14% | −6% | −5% |
+| 8 screenshots, used for tuning | −82% | −43% | −64% | −62% |
+| 24 Kodak photos, used for tuning | −42% | −18% | −10% | −9% |
+
+- The first two rows are the fairest test. SQI was smaller on 19 of those 20 images; on one screenshot, JPEG XL at effort 9 was 0.5% smaller.
+- The Kodak result flatters SQI: those scans contain unusually few distinct colors, which its graphics model exploits. Expect about 5% against JPEG XL on photos.
+- The sets are small, and the photos outside Kodak are downscaled web images. Results on full-size camera files may differ.
+
+The small size costs time. Seconds to encode / decode, measured one at a time on an Apple laptop (JPEG XL's times include starting its tools and converting to and from PNG):
+
+| Image | SQI | WebP | JPEG XL (effort 7) | JPEG XL (effort 9) |
+|---|---|---|---|---|
+| Photo, 8.6 MP | 13.3 / 6.5 | 36.1 / 0.14 | 1.7 / 0.56 | 7.8 / 0.61 |
+| Screenshot, 5.2 MP | 1.2 / 0.64 | 3.5 / 0.01 | not measured | 0.8 / 0.12 |
 
 Lossy, BD-rate of SQI against other formats: the average file-size difference at equal quality, over the Kodak 24 photos plus two larger images (negative = SQI smaller). From `bench_codecs.py`.
 
@@ -115,11 +128,22 @@ For a short overview of SQI next to PNG, JPEG, WebP, HEIC, JPEG XL and AVIF (fea
 ## How it works
 
 **Lossless**
-1. A reversible YCoCg-R color transform (explained [below](#the-ycocg-r-color-transform)). The encoder tests it on a crop and keeps plain RGB when the transform doesn't help.
-2. Each pixel is predicted by blending four predictors (MED, average, diagonal, gradient). Each predictor is weighted by 1/error² over the neighboring pixels.
-3. The prediction gets a bias correction for each context, in the style of JPEG-LS.
-4. An exact-match model hashes the neighboring pixels and remembers the whole pixel that last followed that pattern. When it matches, one flag replaces all the residuals. This is how Squish beats PNG on graphics and text.
-5. Residuals are coded with adaptive binarization: a zero flag, a sign, an Exp-Golomb bucket and mantissa bits. The context is chosen from local activity and, for the chroma planes, the luma error.
+
+Many small models each estimate how likely the next bit is to be 1. A logistic mixer, as in the PAQ compressors, blends the estimates, with weights that keep learning which models to trust. A final stage corrects the blended estimate using what actually happened in similar situations. It all uses integer arithmetic, so every platform decodes the same pixels. There are two sets of models:
+
+- **Graphics** (screenshots, drawings, text) codes whole pixels.
+  1. Two match models find the last place where the same surrounding pixels appeared, such as an earlier copy of a letter or icon, and suggest the pixel that followed.
+  2. Those suggestions and the neighboring colors give up to 6 candidates. The coder asks "is it this one?" for each in turn.
+  3. If none fits, the color is coded bit by bit.
+- **Photo** codes the difference from a prediction, one color plane at a time.
+  1. A reversible YCoCg-R color transform (explained [below](#the-ycocg-r-color-transform)), or plain RGB when the transform doesn't help.
+  2. Eight predictors are blended. Three of them are least-squares predictors that keep re-fitting their weights as they move through the image. They also look at the planes already coded.
+  3. The bits of the difference are coded with the mixer, using the neighbors, the local activity and the other planes as context.
+  4. Each plane has its own stream and thread, following just behind the plane before it.
+
+The encoder tries both sets on four small tiles, then fully encodes with each one that came close to the best and keeps the smallest file.
+
+Alpha in lossy files, and some very small images, use the older and faster lossless coder: four blended predictors, a bias correction like JPEG-LS, one exact-match model and adaptive binarization.
 
 **Lossy**
 1. YCbCr color, with 4:2:0 chroma below q90.
@@ -129,7 +153,7 @@ For a short overview of SQI next to PNG, JPEG, WebP, HEIC, JPEG XL and AVIF (fea
    - The position of the last nonzero coefficient is coded with contexts taken from the neighboring blocks.
    - Significance flags and magnitudes use contexts from the frequency band, the neighboring blocks and the previous coefficient.
 4. The decoder runs a deblocking filter on 8×8 block edges. It only smooths small steps between flat areas, so real edges are kept.
-5. Alpha always uses the lossless coder.
+5. Alpha always uses the older lossless coder.
 
 **Arithmetic coder**: a binary range coder in the LZMA style. It uses 16-bit probabilities that combine a fast and a slow adaptation rate.
 
@@ -162,30 +186,32 @@ How much it saves depends on the image. The table shows bits per pixel left afte
 |---|---|---|---|---|
 | Big Sur Coastline (photo, 356×356) | 13.35 | 8.88 | −34% | YCoCg-R |
 | Catalina Rock (photo, 354×354) | 17.96 | 11.14 | −38% | YCoCg-R |
-| Big Sur Night Succulents (photo, 356×356) | 13.26 | 12.59 | −5% | YCoCg-R |
-| Sonoma (smooth rendering, 1600×1600) | 5.11 | 5.60 | +10% | RGB |
+| Big Sur Night Succulents (photo, 356×356) | 13.26 | 12.59 | −5% | RGB |
+| Sonoma (smooth rendering, 1600×1600) | 5.11 | 5.60 | +10% | RGB (graphics models) |
 
-On smooth, noise-free images like Sonoma, RGB is already easy to predict, and the color differences need about one extra bit of range, so the transform loses. That is why the encoder tries it on a crop first and keeps RGB when it doesn't help. These figures are entropy estimates, not exact file sizes.
+On smooth, noise-free images like Sonoma, RGB is already easy to predict, and the color differences need about one extra bit of range, so the transform loses. That is why the encoder tries both and keeps RGB when the transform doesn't help. These figures are entropy estimates from a simple predictor, not file sizes. The photo models also use one color plane to predict the next, so RGB can win when the transform's advantage is small, as with Succulents.
 
 ### File layout
 
 ```
-"SQI2" | mode u8 (0 lossless, 1 lossy) | width u32 | height u32 | channels u8 | quality u8
+"SQI2" or "SQI3" | mode u8 (0 lossless, 1 lossy) | width u32 | height u32 | channels u8 | quality u8
 then streams, each: length u32 | arithmetic-coded bytes
-  lossless: 1 stream (all planes; quality byte = 1 if YCoCg was used)
-  lossy:    Y, Cb, Cr (or one gray plane) [+ alpha stream in lossless coding]
+  SQI3 lossless: quality byte = model: 0 graphics (1 stream), 1 photo in RGB, 2 photo in YCoCg (1 stream per channel)
+  SQI2 lossless: 1 stream (all planes; quality byte = 1 if YCoCg was used)
+  SQI2 lossy:    Y, Cb, Cr (or one gray plane) [+ alpha stream in SQI2 lossless coding]
 ```
 
-The digit in the magic is the **format version** (2 for `SQI2`). `squish.py info` and `encode` print it, and the macOS app's title and status bar, Finder's Get Info (via Spotlight), the web playground and the browser extension's viewer all show it as "format v2". In Python, `squish.format_version(data)` returns it.
+The digit in the magic is the **format version** (3 for `SQI3`). `squish.py info` and `encode` print it, and the macOS app's title and status bar, Finder's Get Info (via Spotlight), the web playground and the browser extension's viewer all show it, for example as "format v3". In Python, `squish.format_version(data)` returns it.
 
-All integers are big-endian. Older `SQI1` files still open if they are lossless (that stream has not changed). `SQI1` lossy files used a different quantizer and are refused: re-encode them from the original image. A damaged or truncated file never crashes the decoder: it either raises an error or produces garbage pixels.
+All integers are big-endian. Lossless files are normally `SQI3`; lossy files are still `SQI2` and have not changed. Squish versions from before `SQI3` refuse the new lossless files, so update the app and the extension. All `SQI2` files still open. Older `SQI1` files still open if they are lossless (that stream has not changed). `SQI1` lossy files used a different quantizer and are refused: re-encode them from the original image. A damaged or truncated file never crashes the decoder: it either raises an error or produces garbage pixels.
 
 ## Files
 
 | File | Purpose |
 |---|---|
 | `sqi.h`, `sqi_codec.c` | codec API: container, color transforms, DCT, encode/decode (C) |
-| `sqi_coder.c` | entropy coder and context models (included by `sqi_codec.c`) |
+| `sqi_mix.c` | lossless coder: photo and graphics models, logistic mixer (included by `sqi_codec.c`) |
+| `sqi_coder.c` | range coder, lossy coefficient coder and the older lossless coder (included by `sqi_codec.c`) |
 | `squish.py` | Python wrapper (ctypes), CLI and tkinter viewer |
 | `SquishImage.swift` | Swift wrapper: `.sqi` to and from `CGImage`, shared by the app and the extensions |
 | `app/` | Squish Viewer.app (AppKit): view, zoom, export PNG, encode to `.sqi` |
@@ -197,7 +223,7 @@ All integers are big-endian. Older `SQI1` files still open if they are lossless 
 | `server.py` | local HTTP API for the web app (standard library only, port 1674) |
 | `web/` | React + Vite playground (port 1673) |
 | `start.sh` / `stop.sh` | start and stop the web playground in the background |
-| `bench_codecs.py` | rate-distortion benchmark against JPEG, WebP, AVIF, HEIC and JPEG XL (PSNR, SSIM, Butteraugli, SSIMULACRA2) |
+| `bench_codecs.py` | rate-distortion benchmark against JPEG, WebP, AVIF, HEIC and JPEG XL (PSNR, SSIM, Butteraugli, SSIMULACRA2); `--lossless` compares lossless file sizes |
 | `test_squish.py` | round-trip, size and corrupt-input checks: `python3 test_squish.py` |
 | `comparison.md` | short overview of SQI next to PNG, JPEG, WebP, HEIC, JPEG XL and AVIF |
 
@@ -205,7 +231,7 @@ All integers are big-endian. Older `SQI1` files still open if they are lossless 
 
 - 16-bit images are reduced to 8-bit. EXIF and ICC metadata are not kept.
 - Only 8×8 blocks and no intra prediction, so at low bitrates WebP, HEIC, JPEG XL and AVIF still give better quality for the same size (see `bench_codecs.py`).
-- Speed on a 24 MP photo: lossy decoding takes about 0.5 s and lossless decoding about 3 s. Lossy encoding takes about 3 s, because it also tries lossless.
+- Lossless is slow: a 24 MP mosaic of photos took 27 s to encode and 14 s to decode. Lossy took 3.4 s to encode (it also tries lossless) and 0.4 s to decode. In the browser extension, a lossless photo takes about 2–3 s per megapixel.
 - The web API listens only on localhost and is meant for local experiments. It only answers the playground (it checks the `Host` and `Origin` headers) and refuses images over Pillow's default limit of about 89 megapixels.
 - The decoder accepts any size up to 268 megapixels, as the header says. A few bytes can claim a huge image, which then takes gigabytes of memory and seconds to minutes of CPU, like a "decompression bomb" in other formats. Programs that decode files without a click should set their own lower limit, as Quick Look and the browser extension do.
 
